@@ -131,20 +131,58 @@ fn parse_timeout(value: &str) -> std::result::Result<u64, String> {
     }
 }
 
+fn rewrite_sources(mut args: Vec<OsString>) -> Vec<OsString> {
+    let mut skip_value = false;
+    for arg in &mut args {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        let Some(text) = arg.to_str() else {
+            break;
+        };
+        if text == "--" {
+            break;
+        }
+        if matches!(text, "-n" | "--limit" | "--cpm" | "--timeout") {
+            skip_value = true;
+            continue;
+        }
+        if text.starts_with('-') && text.len() > 1 {
+            continue;
+        }
+        if text == "sources" {
+            *arg = OsString::from("--sources");
+        }
+        break;
+    }
+    args
+}
+
 fn main() -> ExitCode {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
 
     if args.is_empty() {
         return print_help();
     }
-    if args[0] == OsStr::new("sources") {
-        args[0] = OsString::from("--sources");
-    }
     let args = with_default_cpm(args);
+    let args = rewrite_sources(args);
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("news")).chain(args));
     if cli.sources {
         return print_sources(cli.json);
+    }
+
+    if let Some(source) = cli.source {
+        let topic = cli
+            .topic
+            .as_deref()
+            .map(str::trim)
+            .filter(|topic| !topic.is_empty());
+        if let Err(error) = source.validate_topic(topic) {
+            eprintln!("error: {error:#}");
+            return ExitCode::from(2);
+        }
     }
 
     match run(cli) {
@@ -307,6 +345,32 @@ mod tests {
         assert_eq!(cli.cpm, Some(600));
         assert!(Cli::try_parse_from(["news", "--cpm", "0", "bbc"]).is_err());
         assert!(Cli::try_parse_from(["news", "--cpm", "fast", "bbc"]).is_err());
+    }
+
+    #[test]
+    fn rewrites_the_sources_shorthand_after_flags() {
+        let args = vec![OsString::from("--json"), OsString::from("sources")];
+        assert_eq!(
+            rewrite_sources(args),
+            vec![OsString::from("--json"), OsString::from("--sources")]
+        );
+
+        let args = vec![
+            OsString::from("-n"),
+            OsString::from("5"),
+            OsString::from("sources"),
+        ];
+        assert_eq!(
+            rewrite_sources(args),
+            vec![
+                OsString::from("-n"),
+                OsString::from("5"),
+                OsString::from("--sources")
+            ]
+        );
+
+        let args = vec![OsString::from("bbc"), OsString::from("sources")];
+        assert_eq!(rewrite_sources(args.clone()), args);
     }
 
     #[test]

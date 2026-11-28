@@ -78,6 +78,20 @@ impl Source {
             Source::OmarchyReleases => bail!("Omarchy Releases uses the GitHub API"),
         }
     }
+
+    /// Check a topic without constructing a request or touching the network.
+    pub fn validate_topic(self, topic: Option<&str>) -> Result<()> {
+        match self {
+            Source::Github => github_trending_url(topic).map(|_| ()),
+            Source::OmarchyReleases => {
+                if topic.is_some() {
+                    bail!("Omarchy Releases has no topics");
+                }
+                Ok(())
+            }
+            _ => self.feed_url(topic).map(|_| ()),
+        }
+    }
 }
 
 /// GitHub's trending page range.

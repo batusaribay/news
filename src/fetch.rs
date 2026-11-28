@@ -87,6 +87,12 @@ pub fn fetch(
     let body = get_text(client, &url)?;
     let mut stories = parse_feed(source, &body, limit)?;
 
+    if summary_only {
+        for story in &mut stories {
+            story.full = None;
+        }
+    }
+
     enrich_articles(&mut stories, client, summary_only);
 
     Ok(stories)

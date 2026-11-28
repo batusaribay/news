@@ -75,7 +75,9 @@ Hacker News, and Lobsters accept their usual topic or time-range names;
 
 ## Config
 
-Optional. Reads `~/.config/news/config.toml` if present. Flags override the file; defaults apply otherwise.
+Optional. Reads `~/.config/news/config.toml` if present, or
+`%APPDATA%\news\config.toml` on Windows. Flags override the file; defaults
+apply otherwise.
 
 ```toml
 limit = 8
@@ -85,7 +87,7 @@ timeout = 15
 # cpm = 600
 ```
 
-## Install
+## Installation
 
 **Requirements:** Rust 1.88+, `git`, a C toolchain, and CMake for the TLS
 dependency.
