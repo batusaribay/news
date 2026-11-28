@@ -50,7 +50,6 @@ Options:
       --no-pager        Print formatted text without paging it
       --sources         List sources and exit
       --no-links        Do not print article URLs
-      --color <WHEN>    Color output: auto, always, or never [default: auto]
       --timeout <SECS>  HTTP timeout in seconds (default: 15)
   -h, --help            Print help
   -V, --version         Print version

@@ -18,7 +18,7 @@ use clap::{CommandFactory, Parser};
 
 use crate::render::{Renderer, terminal_width};
 use crate::source::Source;
-use crate::theme::{ColorMode, Theme};
+use crate::theme::Theme;
 
 const DEFAULT_CPM: u32 = 1200;
 
@@ -72,10 +72,6 @@ struct Cli {
     /// HTTP timeout in seconds (default: 15)
     #[arg(long, value_name = "SECS", value_parser = parse_timeout)]
     timeout: Option<u64>,
-
-    /// Color output: auto, always, or never
-    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
-    color: ColorMode,
 }
 
 fn parse_limit(value: &str) -> std::result::Result<usize, String> {
@@ -260,7 +256,7 @@ fn run(cli: Cli) -> Result<()> {
         };
     }
 
-    let theme = Theme::from_env(cli.color);
+    let theme = Theme::from_env();
     let paging = !cli.no_pager && cpm.is_none();
 
     let printed = if paging {
