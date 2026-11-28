@@ -25,7 +25,11 @@ in its feed; BBC, Hacker News, and Lobsters pages are fetched and extracted when
 needed. If extraction fails, the short feed summary is used. `--summary` forces
 the short version, and `--json` prints the same data as structured output.
 Output is plain text with a headline, source line, URL, and article text,
-wrapped to the terminal width. One source is fetched per run; there is no
+wrapped to the terminal width. Long output is paged one screen at a time when
+stdout is a terminal: Enter shows the next page and `q` quits. Piped output is
+never paged; `--no-pager` or `NO_PAGER=1` disables it. `--cpm` streams at the
+requested speed and is never paged; without a number it uses 1200 characters
+per minute. One source is fetched per run; there is no
 aggregate mode.
 
 ## Usage
@@ -41,8 +45,9 @@ Arguments:
 Options:
   -n, --limit <N>       Number of stories (default: 8)
       --summary         Show a short summary instead of the full article
-      --cpm <N>         Reading speed in characters per minute
+      --cpm <N>         Reading speed in characters per minute (default: 1200 when the value is omitted)
       --json            Print JSON instead of formatted text
+      --no-pager        Print formatted text without paging it
       --sources         List sources and exit
       --no-links        Do not print article URLs
       --color <WHEN>    Color output: auto, always, or never [default: auto]
@@ -76,6 +81,9 @@ Optional. Reads `~/.config/news/config.toml` if present. Flags override the file
 ```toml
 limit = 8
 timeout = 15
+
+# Reading speed in characters per minute. Omit for instant output.
+# cpm = 600
 ```
 
 ## Install

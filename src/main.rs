@@ -1,5 +1,6 @@
 mod config;
 mod fetch;
+mod pager;
 mod render;
 mod source;
 mod story;
@@ -18,6 +19,8 @@ use clap::{CommandFactory, Parser};
 use crate::render::{Renderer, terminal_width};
 use crate::source::Source;
 use crate::theme::{ColorMode, Theme};
+
+const DEFAULT_CPM: u32 = 1200;
 
 /// A Rust CLI to read news articles
 #[derive(Debug, Parser)]
@@ -45,7 +48,8 @@ struct Cli {
     #[arg(long)]
     summary: bool,
 
-    /// Reading speed in characters per minute
+    /// Reading speed in characters per minute (default: 1200 when the value is
+    /// omitted)
     #[arg(long, value_name = "N", value_parser = parse_cpm)]
     cpm: Option<u32>,
 
@@ -60,6 +64,10 @@ struct Cli {
     /// Print JSON instead of formatted text
     #[arg(long)]
     json: bool,
+
+    /// Print formatted text without paging it
+    #[arg(long)]
+    no_pager: bool,
 
     /// HTTP timeout in seconds (default: 15)
     #[arg(long, value_name = "SECS", value_parser = parse_timeout)]
@@ -91,6 +99,31 @@ fn parse_cpm(value: &str) -> std::result::Result<u32, String> {
     Ok(cpm)
 }
 
+/// A bare `--cpm` asks for the default speed. clap cannot tell an omitted value
+/// from a following positional, so the rewrite happens before parsing.
+fn with_default_cpm(args: Vec<OsString>) -> Vec<OsString> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.into_iter().peekable();
+
+    while let Some(arg) = iter.next() {
+        if arg == OsStr::new("--cpm") {
+            let numeric = iter
+                .peek()
+                .and_then(|next| next.to_str())
+                .is_some_and(|next| next.parse::<u32>().is_ok());
+            if numeric {
+                out.push(arg);
+            } else {
+                out.push(OsString::from(format!("--cpm={DEFAULT_CPM}")));
+            }
+        } else {
+            out.push(arg);
+        }
+    }
+
+    out
+}
+
 fn parse_timeout(value: &str) -> std::result::Result<u64, String> {
     let timeout = value
         .parse::<u64>()
@@ -111,6 +144,7 @@ fn main() -> ExitCode {
     if args[0] == OsStr::new("sources") {
         args[0] = OsString::from("--sources");
     }
+    let args = with_default_cpm(args);
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("news")).chain(args));
     if cli.sources {
@@ -177,6 +211,7 @@ fn run(cli: Cli) -> Result<()> {
         .timeout
         .or(config.timeout)
         .unwrap_or(config::DEFAULT_TIMEOUT);
+    let cpm = cli.cpm.or(config.cpm);
     let client = fetch::client(Duration::from_secs(timeout))?;
 
     let topic = cli
@@ -191,10 +226,10 @@ fn run(cli: Cli) -> Result<()> {
 
     let now = Utc::now();
     let width = terminal_width();
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
 
     if cli.json {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
         let stories: Vec<_> = stories
             .iter()
             .map(|story| {
@@ -225,14 +260,27 @@ fn run(cli: Cli) -> Result<()> {
         };
     }
 
-    let printed = (|| -> io::Result<()> {
-        let theme = Theme::from_env(cli.color);
-        let mut renderer = Renderer::new(&mut out, width, !cli.no_links, theme, cli.cpm);
+    let theme = Theme::from_env(cli.color);
+    let paging = !cli.no_pager && cpm.is_none();
+
+    let printed = if paging {
+        let mut buffer = Vec::new();
+        let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
+        for story in &stories {
+            renderer.print_story(source, topic, story, now, cli.summary)?;
+        }
+        renderer.flush()?;
+        let text = String::from_utf8_lossy(&buffer);
+        pager::page(&text, theme.enabled())
+    } else {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        let mut renderer = Renderer::new(&mut out, width, !cli.no_links, theme, cpm);
         for story in &stories {
             renderer.print_story(source, topic, story, now, cli.summary)?;
         }
         renderer.flush()
-    })();
+    };
 
     match printed {
         Ok(()) => Ok(()),
@@ -254,6 +302,7 @@ mod tests {
         assert!(!cli.sources);
         assert!(!cli.summary);
         assert_eq!(cli.cpm, None);
+        assert!(!cli.no_pager);
     }
 
     #[test]
@@ -282,5 +331,38 @@ mod tests {
     fn help_has_no_terminal_styling() {
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains('\x1b'));
+    }
+
+    #[test]
+    fn paging_can_be_disabled() {
+        let cli = Cli::try_parse_from(["news", "--no-pager", "bbc"]).unwrap();
+        assert!(cli.no_pager);
+
+        let cli = Cli::try_parse_from(["news", "bbc"]).unwrap();
+        assert!(!cli.no_pager);
+    }
+
+    #[test]
+    fn bare_cpm_uses_the_default_speed() {
+        assert_eq!(
+            with_default_cpm(vec![OsString::from("--cpm"), OsString::from("bbc")]),
+            vec![OsString::from("--cpm=1200"), OsString::from("bbc")]
+        );
+        assert_eq!(
+            with_default_cpm(vec![OsString::from("bbc"), OsString::from("--cpm")]),
+            vec![OsString::from("bbc"), OsString::from("--cpm=1200")]
+        );
+        assert_eq!(
+            with_default_cpm(vec![
+                OsString::from("--cpm"),
+                OsString::from("600"),
+                OsString::from("bbc"),
+            ]),
+            vec![
+                OsString::from("--cpm"),
+                OsString::from("600"),
+                OsString::from("bbc"),
+            ]
+        );
     }
 }
