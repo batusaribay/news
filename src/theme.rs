@@ -28,7 +28,6 @@ impl Theme {
         }
     }
 
-    #[cfg(test)]
     pub const fn plain() -> Self {
         Self { enabled: false }
     }
