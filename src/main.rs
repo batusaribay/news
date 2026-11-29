@@ -1,13 +1,13 @@
 mod config;
 mod fetch;
-mod pager;
+mod output;
 mod render;
 mod source;
 mod story;
 mod theme;
 
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -48,10 +48,17 @@ struct Cli {
     #[arg(long)]
     summary: bool,
 
-    /// Reading speed in characters per minute (default: 1200 when the value is
-    /// omitted)
-    #[arg(long, value_name = "N", value_parser = parse_cpm)]
-    cpm: Option<u32>,
+    /// Page long output through less
+    #[arg(long, conflicts_with_all = ["editor", "slow", "json"])]
+    pager: bool,
+
+    /// Open output in $EDITOR
+    #[arg(long, conflicts_with_all = ["pager", "slow", "json"])]
+    editor: bool,
+
+    /// Print output at 1200 characters per minute
+    #[arg(long, conflicts_with_all = ["pager", "editor", "json"])]
+    slow: bool,
 
     /// List sources and exit
     #[arg(long)]
@@ -64,10 +71,6 @@ struct Cli {
     /// Print JSON instead of formatted text
     #[arg(long)]
     json: bool,
-
-    /// Print formatted text without paging it
-    #[arg(long)]
-    no_pager: bool,
 
     /// HTTP timeout in seconds (default: 15)
     #[arg(long, value_name = "SECS", value_parser = parse_timeout)]
@@ -83,41 +86,6 @@ fn parse_limit(value: &str) -> std::result::Result<usize, String> {
     } else {
         Err("must be between 1 and 100".to_string())
     }
-}
-
-fn parse_cpm(value: &str) -> std::result::Result<u32, String> {
-    let cpm = value
-        .parse::<u32>()
-        .map_err(|_| "must be a whole number".to_string())?;
-    if cpm == 0 {
-        return Err("must be greater than 0".to_string());
-    }
-    Ok(cpm)
-}
-
-/// A bare `--cpm` asks for the default speed. clap cannot tell an omitted value
-/// from a following positional, so the rewrite happens before parsing.
-fn with_default_cpm(args: Vec<OsString>) -> Vec<OsString> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut iter = args.into_iter().peekable();
-
-    while let Some(arg) = iter.next() {
-        if arg == OsStr::new("--cpm") {
-            let numeric = iter
-                .peek()
-                .and_then(|next| next.to_str())
-                .is_some_and(|next| next.parse::<u32>().is_ok());
-            if numeric {
-                out.push(arg);
-            } else {
-                out.push(OsString::from(format!("--cpm={DEFAULT_CPM}")));
-            }
-        } else {
-            out.push(arg);
-        }
-    }
-
-    out
 }
 
 fn parse_timeout(value: &str) -> std::result::Result<u64, String> {
@@ -144,7 +112,7 @@ fn rewrite_sources(mut args: Vec<OsString>) -> Vec<OsString> {
         if text == "--" {
             break;
         }
-        if matches!(text, "-n" | "--limit" | "--cpm" | "--timeout") {
+        if matches!(text, "-n" | "--limit" | "--timeout") {
             skip_value = true;
             continue;
         }
@@ -165,7 +133,6 @@ fn main() -> ExitCode {
     if args.is_empty() {
         return print_help();
     }
-    let args = with_default_cpm(args);
     let args = rewrite_sources(args);
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("news")).chain(args));
@@ -185,7 +152,15 @@ fn main() -> ExitCode {
         }
     }
 
-    match run(cli) {
+    let mode = match output::Mode::resolve(cli.pager, cli.editor, cli.slow) {
+        Ok(mode) => mode,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+
+    match run(cli, mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -238,14 +213,13 @@ fn finish_output(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, mode: output::Mode) -> Result<()> {
     let config = config::load()?;
     let limit = cli.limit.or(config.limit).unwrap_or(config::DEFAULT_LIMIT);
     let timeout = cli
         .timeout
         .or(config.timeout)
         .unwrap_or(config::DEFAULT_TIMEOUT);
-    let cpm = cli.cpm.or(config.cpm);
     let client = fetch::client(Duration::from_secs(timeout))?;
 
     let topic = cli
@@ -294,26 +268,33 @@ fn run(cli: Cli) -> Result<()> {
         };
     }
 
-    let theme = Theme::from_env();
-    let paging = !cli.no_pager && cpm.is_none();
-
-    let printed = if paging {
-        let mut buffer = Vec::new();
-        let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
-        for story in &stories {
-            renderer.print_story(source, topic, story, now, cli.summary)?;
-        }
-        renderer.flush()?;
-        let text = String::from_utf8_lossy(&buffer);
-        pager::page(&text, theme.enabled())
+    let theme = if mode.decorated() {
+        Theme::from_env()
     } else {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        let mut renderer = Renderer::new(&mut out, width, !cli.no_links, theme, cpm);
-        for story in &stories {
-            renderer.print_story(source, topic, story, now, cli.summary)?;
+        Theme::plain()
+    };
+
+    let printed = match mode {
+        output::Mode::Pager | output::Mode::Editor => {
+            let mut buffer = Vec::new();
+            let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
+            for story in &stories {
+                renderer.print_story(source, topic, story, now, cli.summary)?;
+            }
+            renderer.flush()?;
+            let text = String::from_utf8_lossy(&buffer);
+            output::write(&text, mode)
         }
-        renderer.flush()
+        output::Mode::Stdout | output::Mode::Slow => {
+            let cpm = (mode == output::Mode::Slow).then_some(DEFAULT_CPM);
+            let stdout = io::stdout();
+            let mut out = BufWriter::new(stdout.lock());
+            let mut renderer = Renderer::new(&mut out, width, !cli.no_links, theme, cpm);
+            for story in &stories {
+                renderer.print_story(source, topic, story, now, cli.summary)?;
+            }
+            renderer.flush()
+        }
     };
 
     match printed {
@@ -335,16 +316,13 @@ mod tests {
         assert!(!cli.no_links);
         assert!(!cli.sources);
         assert!(!cli.summary);
-        assert_eq!(cli.cpm, None);
-        assert!(!cli.no_pager);
     }
 
     #[test]
-    fn parses_cpm_and_rejects_zero() {
-        let cli = Cli::try_parse_from(["news", "--cpm", "600", "bbc"]).unwrap();
-        assert_eq!(cli.cpm, Some(600));
-        assert!(Cli::try_parse_from(["news", "--cpm", "0", "bbc"]).is_err());
-        assert!(Cli::try_parse_from(["news", "--cpm", "fast", "bbc"]).is_err());
+    fn output_modes_conflict() {
+        assert!(Cli::try_parse_from(["news", "--pager", "--editor", "bbc"]).is_err());
+        assert!(Cli::try_parse_from(["news", "--slow", "bbc"]).is_ok());
+        assert!(Cli::try_parse_from(["news", "bbc"]).is_ok());
     }
 
     #[test]
@@ -391,38 +369,5 @@ mod tests {
     fn help_has_no_terminal_styling() {
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains('\x1b'));
-    }
-
-    #[test]
-    fn paging_can_be_disabled() {
-        let cli = Cli::try_parse_from(["news", "--no-pager", "bbc"]).unwrap();
-        assert!(cli.no_pager);
-
-        let cli = Cli::try_parse_from(["news", "bbc"]).unwrap();
-        assert!(!cli.no_pager);
-    }
-
-    #[test]
-    fn bare_cpm_uses_the_default_speed() {
-        assert_eq!(
-            with_default_cpm(vec![OsString::from("--cpm"), OsString::from("bbc")]),
-            vec![OsString::from("--cpm=1200"), OsString::from("bbc")]
-        );
-        assert_eq!(
-            with_default_cpm(vec![OsString::from("bbc"), OsString::from("--cpm")]),
-            vec![OsString::from("bbc"), OsString::from("--cpm=1200")]
-        );
-        assert_eq!(
-            with_default_cpm(vec![
-                OsString::from("--cpm"),
-                OsString::from("600"),
-                OsString::from("bbc"),
-            ]),
-            vec![
-                OsString::from("--cpm"),
-                OsString::from("600"),
-                OsString::from("bbc"),
-            ]
-        );
     }
 }

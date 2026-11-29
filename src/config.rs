@@ -13,7 +13,6 @@ pub const DEFAULT_TIMEOUT: u64 = 15;
 pub struct Config {
     pub limit: Option<usize>,
     pub timeout: Option<u64>,
-    pub cpm: Option<u32>,
 }
 
 impl Config {
@@ -32,9 +31,6 @@ impl Config {
                 "timeout in {} must be between 1 and 120 seconds",
                 config_path().display()
             );
-        }
-        if self.cpm == Some(0) {
-            anyhow::bail!("cpm in {} must be greater than 0", config_path().display());
         }
         Ok(())
     }
@@ -89,26 +85,20 @@ mod tests {
 
     #[test]
     fn accepts_valid_values() {
-        let config: Config = toml::from_str("limit = 3\ntimeout = 20\ncpm = 600").unwrap();
+        let config: Config = toml::from_str("limit = 3\ntimeout = 20").unwrap();
         config.validate().unwrap();
         assert_eq!(config.limit, Some(3));
         assert_eq!(config.timeout, Some(20));
-        assert_eq!(config.cpm, Some(600));
     }
 
     #[test]
     fn rejects_out_of_range_and_unknown_settings() {
-        for source in [
-            "limit = 0",
-            "limit = 101",
-            "timeout = 0",
-            "timeout = 121",
-            "cpm = 0",
-        ] {
+        for source in ["limit = 0", "limit = 101", "timeout = 0", "timeout = 121"] {
             let config: Config = toml::from_str(source).unwrap();
             assert!(config.validate().is_err(), "{source}");
         }
         assert!(toml::from_str::<Config>("limt = 3").is_err());
+        assert!(toml::from_str::<Config>("cpm = 600").is_err());
     }
 
     #[test]
