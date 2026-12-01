@@ -18,11 +18,12 @@ the source is `github`, or the GitHub releases API when it is
 timeouts, redirect limits, and response size caps. Feeds and release notes are
 parsed locally, and source-specific metadata is added where it matters: Hacker
 News points and comments, GitHub language and star count, release tags, and the
-linked domain for aggregators.
+linked domain for aggregators. DHH's blog arrives as an Atom feed with the full
+post in each entry.
 
-By default it prints the full article text. Omarchy supplies the full article
-in its feed; BBC, Hacker News, and Lobsters pages are fetched and extracted when
-needed. If extraction fails, the short feed summary is used. `--summary` forces
+By default it prints the full article text. Omarchy and DHH supply the full
+article in their feeds; BBC, Hacker News, and Lobsters pages are fetched and
+extracted when needed. If extraction fails, the short feed summary is used. `--summary` forces
 the short version, and `--json` prints the same data as structured output.
 Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. Output goes to stdout by default. `--pager` opens
@@ -37,7 +38,7 @@ aggregate mode.
 news [OPTIONS] [SOURCE] [TOPIC]
 
 Arguments:
-  [SOURCE]  News source [bbc, github, hackernews, lobsters, omarchy,
+  [SOURCE]  News source [bbc, dhh, github, hackernews, lobsters, omarchy,
             omarchy-releases]
   [TOPIC]   Topic or time range for the source
 
@@ -58,6 +59,7 @@ Options:
 ```bash
 news bbc
 news bbc sport
+news dhh
 news github monthly
 news hackernews ask
 news --summary bbc
@@ -71,7 +73,7 @@ news sources
 
 The default topic is each source's front page or daily range. BBC, GitHub,
 Hacker News, and Lobsters accept their usual topic or time-range names;
-`omarchy` and `omarchy-releases` have no topics.
+`dhh`, `omarchy`, and `omarchy-releases` have no topics.
 
 ## Config
 

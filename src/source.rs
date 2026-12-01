@@ -6,6 +6,8 @@ use clap::ValueEnum;
 pub enum Source {
     #[value(name = "bbc")]
     Bbc,
+    #[value(name = "dhh")]
+    Dhh,
     #[value(name = "github")]
     Github,
     #[value(name = "hackernews")]
@@ -20,8 +22,9 @@ pub enum Source {
 
 impl Source {
     /// Sources in the order shown by the `sources` command and help.
-    pub const ALL: [Source; 6] = [
+    pub const ALL: [Source; 7] = [
         Source::Bbc,
+        Source::Dhh,
         Source::Github,
         Source::Hn,
         Source::Lobsters,
@@ -32,6 +35,7 @@ impl Source {
     pub fn name(self) -> &'static str {
         match self {
             Source::Bbc => "bbc",
+            Source::Dhh => "dhh",
             Source::Github => "github",
             Source::Hn => "hackernews",
             Source::Lobsters => "lobsters",
@@ -43,6 +47,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Bbc => "BBC News",
+            Source::Dhh => "DHH",
             Source::Github => "GitHub Trending",
             Source::Hn => "Hacker News",
             Source::Lobsters => "Lobsters",
@@ -54,6 +59,7 @@ impl Source {
     pub fn description(self) -> &'static str {
         match self {
             Source::Bbc => "General world and UK news.",
+            Source::Dhh => "David Heinemeier Hansson's writing on HEY World.",
             Source::Github => "Repositories gaining stars on GitHub.",
             Source::Hn => "Technology and startup discussion.",
             Source::Lobsters => "Computing and technology links from the community.",
@@ -66,6 +72,12 @@ impl Source {
     pub fn feed_url(self, topic: Option<&str>) -> Result<String> {
         match self {
             Source::Bbc => bbc_feed(topic),
+            Source::Dhh => {
+                if topic.is_some() {
+                    bail!("DHH has no topics");
+                }
+                Ok("https://world.hey.com/dhh/feed.atom".to_string())
+            }
             Source::Lobsters => lobsters_feed(topic),
             Source::Hn => hn_feed(topic),
             Source::Omarchy => {
@@ -208,6 +220,10 @@ mod tests {
             "https://lobste.rs/rss"
         );
         assert_eq!(
+            Source::Dhh.feed_url(None).unwrap(),
+            "https://world.hey.com/dhh/feed.atom"
+        );
+        assert_eq!(
             Source::Hn.feed_url(None).unwrap(),
             "https://hnrss.org/frontpage"
         );
@@ -244,6 +260,7 @@ mod tests {
         assert!(Source::Hn.feed_url(Some("gossip")).is_err());
         assert!(Source::Omarchy.feed_url(Some("sport")).is_err());
         assert!(Source::OmarchyReleases.feed_url(Some("sport")).is_err());
+        assert!(Source::Dhh.feed_url(Some("sport")).is_err());
         assert!(Source::Lobsters.feed_url(Some("rust lang")).is_err());
         assert!(github_trending_url(Some("yearly")).is_err());
     }

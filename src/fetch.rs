@@ -85,7 +85,11 @@ pub fn fetch(
 
     let url = source.feed_url(topic)?;
     let body = get_text(client, &url)?;
-    let mut stories = parse_feed(source, &body, limit)?;
+    let mut stories = if source == Source::Dhh {
+        parse_atom(source, &body, limit)?
+    } else {
+        parse_feed(source, &body, limit)?
+    };
 
     if summary_only {
         for story in &mut stories {
@@ -114,6 +118,56 @@ fn parse_feed(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
     }
 
     Ok(stories)
+}
+
+fn parse_atom(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
+    let feed = atom_syndication::Feed::read_from(body.as_bytes())
+        .with_context(|| format!("could not parse the {} feed", source.label()))?;
+
+    let stories: Vec<Story> = feed
+        .entries()
+        .iter()
+        .filter_map(atom_story)
+        .take(limit)
+        .collect();
+
+    if stories.is_empty() {
+        bail!("the feed contained no readable stories");
+    }
+
+    Ok(stories)
+}
+
+fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
+    let title = clean_text(entry.title().as_str());
+    if title.is_empty() {
+        return None;
+    }
+
+    let link = entry
+        .links()
+        .iter()
+        .find(|link| link.rel() == "alternate" || link.rel().is_empty())
+        .or_else(|| entry.links().first());
+    let url = link.map(|link| link.href().trim().to_string()).unwrap_or_default();
+
+    let content = entry
+        .content()
+        .and_then(|content| content.value())
+        .or_else(|| entry.summary().map(atom_syndication::Text::as_str));
+    let paragraphs = content.map(dhh_paragraphs).unwrap_or_default();
+    let summary = excerpt(&paragraphs.join("\n\n"), 900);
+    let full = (!paragraphs.is_empty()).then_some(paragraphs);
+
+    Some(Story {
+        title,
+        url,
+        published: entry.published().map(|date| date.with_timezone(&chrono::Utc)),
+        summary,
+        full,
+        details: Vec::new(),
+        domain: None,
+    })
 }
 
 fn story_from_item(source: Source, item: &Item) -> Option<Story> {
@@ -153,12 +207,12 @@ fn story_from_item(source: Source, item: &Item) -> Option<Story> {
                 });
             }
         }
+        Source::Dhh => {}
         Source::Hn => details = hn_details(item.description().unwrap_or_default()),
-        Source::Lobsters | Source::Github | Source::OmarchyReleases => {}
-    }
+        Source::Lobsters | Source::Github | Source::OmarchyReleases => {}    }
 
     let domain = match source {
-        Source::Bbc | Source::Omarchy | Source::Github => None,
+        Source::Bbc | Source::Dhh | Source::Omarchy | Source::Github => None,
         _ => host_of(&url),
     };
 
@@ -406,9 +460,28 @@ fn read_limited(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Extract article blocks in document order so full text keeps its paragraphs.
-fn html_to_paragraphs(html: &str) -> Vec<String> {
+/// HEY World wraps every post in `div.trix-content` with one div per paragraph.
+fn dhh_paragraphs(html: &str) -> Vec<String> {
     let document = Html::parse_fragment(html);
+    let blocks = selector("div.trix-content > div");
+    let mut paragraphs = Vec::new();
+
+    for block in document.select(&blocks) {
+        let text = element_text(block);
+        if !text.is_empty() && paragraphs.last() != Some(&text) {
+            paragraphs.push(text);
+        }
+    }
+
+    if paragraphs.is_empty() {
+        html_to_paragraphs(html)
+    } else {
+        paragraphs
+    }
+}
+
+/// Extract article blocks in document order so full text keeps its paragraphs.
+fn html_to_paragraphs(html: &str) -> Vec<String> {    let document = Html::parse_fragment(html);
     let blocks = selector("p, h2, h3, li, blockquote");
     let mut paragraphs = Vec::new();
 
@@ -805,6 +878,36 @@ mod tests {
             html_to_paragraphs("<div><p>One.</p><p>Two.</p></div>"),
             vec!["One.", "Two."]
         );
+    }
+
+    #[test]
+    fn parses_dhh_atom_into_paragraphs() {
+        const DHH_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>David Heinemeier Hansson</title>
+<entry>
+  <id>tag:world.hey.com,2005:World::Post/1</id>
+  <published>2026-10-24T12:53:44Z</published>
+  <link rel="alternate" type="text/html" href="https://world.hey.com/dhh/first-post"/>
+  <title>First post</title>
+  <content type="html">&lt;div class="trix-content"&gt;
+    &lt;div&gt;One.&lt;/div&gt;
+    &lt;div&gt;&lt;br&gt;&lt;/div&gt;
+    &lt;div&gt;Two with a &lt;a href="https://example.com"&gt;link&lt;/a&gt;.&lt;/div&gt;
+  &lt;/div&gt;</content>
+</entry>
+</feed>"#;
+
+        let stories = parse_atom(Source::Dhh, DHH_FEED, 8).unwrap();
+        assert_eq!(stories.len(), 1);
+        assert_eq!(stories[0].title, "First post");
+        assert_eq!(stories[0].url, "https://world.hey.com/dhh/first-post");
+        assert_eq!(
+            stories[0].full.as_ref().unwrap(),
+            &["One.", "Two with a link."]
+        );
+        assert_eq!(stories[0].summary.as_deref(), Some("One. Two with a link."));
+        assert_eq!(stories[0].domain, None);
     }
 
     #[test]

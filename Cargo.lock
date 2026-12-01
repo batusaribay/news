@@ -1179,6 +1179,7 @@ name = "news"
 version = "0.8.1"
 dependencies = [
  "anyhow",
+ "atom_syndication",
  "chrono",
  "clap",
  "dom_smoothie",
