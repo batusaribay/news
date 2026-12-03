@@ -1,6 +1,6 @@
 # news
 
-A Rust CLI to read news articles
+A Rust CLI to read news, feeds, and releases
 
 ![news in a terminal](preview.png)
 
