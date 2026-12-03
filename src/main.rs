@@ -48,7 +48,7 @@ struct Cli {
     #[arg(long)]
     summary: bool,
 
-    /// Page long output through less
+    /// Page output through $PAGER, or less
     #[arg(long, conflicts_with_all = ["slow", "json"])]
     pager: bool,
 
@@ -155,6 +155,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Err(error) = output::require_terminal(mode) {
+        eprintln!("error: {error}");
+        return ExitCode::from(2);
+    }
 
     match run(cli, mode) {
         Ok(()) => ExitCode::SUCCESS,
