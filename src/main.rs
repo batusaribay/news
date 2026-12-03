@@ -49,15 +49,11 @@ struct Cli {
     summary: bool,
 
     /// Page long output through less
-    #[arg(long, conflicts_with_all = ["editor", "slow", "json"])]
+    #[arg(long, conflicts_with_all = ["slow", "json"])]
     pager: bool,
 
-    /// Open output in $EDITOR
-    #[arg(long, conflicts_with_all = ["pager", "slow", "json"])]
-    editor: bool,
-
     /// Print output at 1200 characters per minute
-    #[arg(long, conflicts_with_all = ["pager", "editor", "json"])]
+    #[arg(long, conflicts_with_all = ["pager", "json"])]
     slow: bool,
 
     /// List sources and exit
@@ -152,7 +148,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let mode = match output::Mode::resolve(cli.pager, cli.editor, cli.slow) {
+    let mode = match output::Mode::resolve(cli.pager, cli.slow) {
         Ok(mode) => mode,
         Err(error) => {
             eprintln!("error: {error}");
@@ -275,7 +271,7 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
     };
 
     let printed = match mode {
-        output::Mode::Pager | output::Mode::Editor => {
+        output::Mode::Pager => {
             let mut buffer = Vec::new();
             let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
             for story in &stories {
@@ -320,7 +316,7 @@ mod tests {
 
     #[test]
     fn output_modes_conflict() {
-        assert!(Cli::try_parse_from(["news", "--pager", "--editor", "bbc"]).is_err());
+        assert!(Cli::try_parse_from(["news", "--pager", "--slow", "bbc"]).is_err());
         assert!(Cli::try_parse_from(["news", "--slow", "bbc"]).is_ok());
         assert!(Cli::try_parse_from(["news", "bbc"]).is_ok());
     }

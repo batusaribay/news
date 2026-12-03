@@ -27,9 +27,8 @@ extracted when needed. If extraction fails, the short feed summary is used. `--s
 the short version, and `--json` prints the same data as structured output.
 Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. Output goes to stdout by default. `--pager` opens
-it in less, `--editor` opens it in `$EDITOR`, and `--slow` prints at 1200
-characters per minute. The three flags are mutually exclusive. One source is
-fetched per run; there is no
+it in less and `--slow` prints at 1200 characters per minute. The two flags are
+mutually exclusive. One source is fetched per run; there is no
 aggregate mode.
 
 ## Usage
@@ -47,7 +46,6 @@ Options:
       --summary         Show a short summary instead of the full article
       --json            Print JSON instead of formatted text
       --pager           Page output through less
-      --editor          Open output in $EDITOR
       --slow            Print output at 1200 characters per minute
       --sources         List sources and exit
       --no-links        Do not print article URLs

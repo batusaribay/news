@@ -149,7 +149,9 @@ fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
         .iter()
         .find(|link| link.rel() == "alternate" || link.rel().is_empty())
         .or_else(|| entry.links().first());
-    let url = link.map(|link| link.href().trim().to_string()).unwrap_or_default();
+    let url = link
+        .map(|link| link.href().trim().to_string())
+        .unwrap_or_default();
 
     let content = entry
         .content()
@@ -162,7 +164,9 @@ fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
     Some(Story {
         title,
         url,
-        published: entry.published().map(|date| date.with_timezone(&chrono::Utc)),
+        published: entry
+            .published()
+            .map(|date| date.with_timezone(&chrono::Utc)),
         summary,
         full,
         details: Vec::new(),
@@ -209,7 +213,8 @@ fn story_from_item(source: Source, item: &Item) -> Option<Story> {
         }
         Source::Dhh => {}
         Source::Hn => details = hn_details(item.description().unwrap_or_default()),
-        Source::Lobsters | Source::Github | Source::OmarchyReleases => {}    }
+        Source::Lobsters | Source::Github | Source::OmarchyReleases => {}
+    }
 
     let domain = match source {
         Source::Bbc | Source::Dhh | Source::Omarchy | Source::Github => None,
@@ -481,7 +486,8 @@ fn dhh_paragraphs(html: &str) -> Vec<String> {
 }
 
 /// Extract article blocks in document order so full text keeps its paragraphs.
-fn html_to_paragraphs(html: &str) -> Vec<String> {    let document = Html::parse_fragment(html);
+fn html_to_paragraphs(html: &str) -> Vec<String> {
+    let document = Html::parse_fragment(html);
     let blocks = selector("p, h2, h3, li, blockquote");
     let mut paragraphs = Vec::new();
 
