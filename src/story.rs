@@ -3,6 +3,7 @@ use chrono::{DateTime, Datelike, Utc};
 /// A single story ready for rendering.
 #[derive(Clone, Debug)]
 pub struct Story {
+    pub source: String,
     pub title: String,
     pub url: String,
     pub published: Option<DateTime<Utc>>,

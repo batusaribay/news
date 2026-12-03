@@ -56,6 +56,19 @@ impl Source {
         }
     }
 
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "bbc" => Some(Self::Bbc),
+            "dhh" => Some(Self::Dhh),
+            "github" => Some(Self::Github),
+            "hackernews" | "hacker-news" | "hn" => Some(Self::Hn),
+            "lobsters" => Some(Self::Lobsters),
+            "omarchy" => Some(Self::Omarchy),
+            "omarchy-releases" | "omarchy_releases" => Some(Self::OmarchyReleases),
+            _ => None,
+        }
+    }
+
     pub fn description(self) -> &'static str {
         match self {
             Source::Bbc => "General world and UK news.",
@@ -79,7 +92,7 @@ impl Source {
                 Ok("https://world.hey.com/dhh/feed.atom".to_string())
             }
             Source::Lobsters => lobsters_feed(topic),
-            Source::Hn => hn_feed(topic),
+            Source::Hn => bail!("Hacker News is not an RSS source"),
             Source::Omarchy => {
                 if topic.is_some() {
                     bail!("Omarchy News has no topics");
@@ -95,6 +108,7 @@ impl Source {
     pub fn validate_topic(self, topic: Option<&str>) -> Result<()> {
         match self {
             Source::Github => github_trending_url(topic).map(|_| ()),
+            Source::Hn => hn_topic(topic).map(|_| ()),
             Source::OmarchyReleases => {
                 if topic.is_some() {
                     bail!("Omarchy Releases has no topics");
@@ -150,21 +164,29 @@ fn bbc_feed(topic: Option<&str>) -> Result<String> {
     Ok(url.to_string())
 }
 
-fn hn_feed(topic: Option<&str>) -> Result<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HnTopic {
+    FrontPage,
+    Newest,
+    Ask,
+    Show,
+    Jobs,
+    Best,
+}
+
+pub fn hn_topic(topic: Option<&str>) -> Result<HnTopic> {
     let topic = normalize(topic);
-    let path = match topic.as_deref() {
-        None | Some("frontpage") | Some("top") | Some("front") => "frontpage",
-        Some("newest") | Some("new") => "newest",
-        Some("ask") => "ask",
-        Some("show") => "show",
-        Some("jobs") => "jobs",
-        Some("best") => "best",
+    match topic.as_deref() {
+        None | Some("frontpage") | Some("top") | Some("front") => Ok(HnTopic::FrontPage),
+        Some("newest") | Some("new") => Ok(HnTopic::Newest),
+        Some("ask") => Ok(HnTopic::Ask),
+        Some("show") => Ok(HnTopic::Show),
+        Some("jobs") => Ok(HnTopic::Jobs),
+        Some("best") => Ok(HnTopic::Best),
         Some(other) => bail!(
             "unknown Hacker News topic '{other}'; use: frontpage, newest, ask, show, jobs, best"
         ),
-    };
-
-    Ok(format!("https://hnrss.org/{path}"))
+    }
 }
 
 fn lobsters_feed(topic: Option<&str>) -> Result<String> {
@@ -223,10 +245,8 @@ mod tests {
             Source::Dhh.feed_url(None).unwrap(),
             "https://world.hey.com/dhh/feed.atom"
         );
-        assert_eq!(
-            Source::Hn.feed_url(None).unwrap(),
-            "https://hnrss.org/frontpage"
-        );
+        assert!(Source::Hn.feed_url(None).is_err());
+        assert_eq!(hn_topic(None).unwrap(), HnTopic::FrontPage);
         assert_eq!(
             Source::Omarchy.feed_url(None).unwrap(),
             "https://omarchy.org/news/rss.xml"
@@ -240,10 +260,8 @@ mod tests {
             Source::Bbc.feed_url(Some("Sport")).unwrap(),
             "https://feeds.bbci.co.uk/sport/rss.xml"
         );
-        assert_eq!(
-            Source::Hn.feed_url(Some("ask")).unwrap(),
-            "https://hnrss.org/ask"
-        );
+        assert_eq!(hn_topic(Some("ask")).unwrap(), HnTopic::Ask);
+        assert_eq!(hn_topic(Some("BEST")).unwrap(), HnTopic::Best);
         assert_eq!(
             Source::Lobsters.feed_url(Some("rust")).unwrap(),
             "https://lobste.rs/t/rust.rss"
@@ -257,7 +275,7 @@ mod tests {
     #[test]
     fn rejects_unknown_topics() {
         assert!(Source::Bbc.feed_url(Some("gossip")).is_err());
-        assert!(Source::Hn.feed_url(Some("gossip")).is_err());
+        assert!(hn_topic(Some("gossip")).is_err());
         assert!(Source::Omarchy.feed_url(Some("sport")).is_err());
         assert!(Source::OmarchyReleases.feed_url(Some("sport")).is_err());
         assert!(Source::Dhh.feed_url(Some("sport")).is_err());

@@ -6,18 +6,23 @@ mod source;
 mod story;
 mod theme;
 
+use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, BufWriter, ErrorKind, Write};
 use std::process::ExitCode;
+use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use chrono::Utc;
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use clap::{CommandFactory, Parser};
 
+use crate::config::Config;
+use crate::fetch::Filters;
 use crate::render::{Renderer, terminal_width};
 use crate::source::Source;
+use crate::story::Story;
 use crate::theme::Theme;
 
 const DEFAULT_CPM: u32 = 1200;
@@ -32,9 +37,9 @@ const DEFAULT_CPM: u32 = 1200;
     color = clap::ColorChoice::Never
 )]
 struct Cli {
-    /// News source
-    #[arg(value_enum, value_name = "SOURCE", required_unless_present = "sources")]
-    source: Option<Source>,
+    /// News source, all, or a configured feed (see --sources)
+    #[arg(value_name = "SOURCE", required_unless_present = "sources")]
+    source: Option<String>,
 
     /// Topic or time range for the source (e.g. sport, ask, monthly)
     #[arg(value_name = "TOPIC")]
@@ -47,6 +52,14 @@ struct Cli {
     /// Show a short summary instead of the full article
     #[arg(long)]
     summary: bool,
+
+    /// Only stories whose title or summary contains TEXT
+    #[arg(long, value_name = "TEXT")]
+    search: Option<String>,
+
+    /// Only stories published since YYYY-MM-DD, 7d, or 48h
+    #[arg(long, value_name = "WHEN")]
+    since: Option<String>,
 
     /// Page output through $PAGER, or less
     #[arg(long, conflicts_with_all = ["slow", "json"])]
@@ -73,6 +86,23 @@ struct Cli {
     timeout: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+enum Target {
+    All,
+    BuiltIn(Source),
+    Custom { name: String, url: String },
+}
+
+impl Target {
+    fn label(&self) -> &str {
+        match self {
+            Target::All => "all",
+            Target::BuiltIn(source) => source.name(),
+            Target::Custom { name, .. } => name,
+        }
+    }
+}
+
 fn parse_limit(value: &str) -> std::result::Result<usize, String> {
     let limit = value
         .parse::<usize>()
@@ -95,6 +125,30 @@ fn parse_timeout(value: &str) -> std::result::Result<u64, String> {
     }
 }
 
+fn parse_since(value: &str) -> std::result::Result<DateTime<Utc>, String> {
+    let value = value.trim();
+    let invalid = || format!("invalid --since '{value}'; use YYYY-MM-DD, 7d, or 48h");
+
+    if let Some(number) = value.strip_suffix('d') {
+        let days: i64 = number.parse().map_err(|_| invalid())?;
+        if days < 0 {
+            return Err(invalid());
+        }
+        return Ok(Utc::now() - ChronoDuration::days(days));
+    }
+    if let Some(number) = value.strip_suffix('h') {
+        let hours: i64 = number.parse().map_err(|_| invalid())?;
+        if hours < 0 {
+            return Err(invalid());
+        }
+        return Ok(Utc::now() - ChronoDuration::hours(hours));
+    }
+
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| invalid())?;
+    let naive = date.and_hms_opt(0, 0, 0).ok_or_else(invalid)?;
+    Ok(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc))
+}
+
 fn rewrite_sources(mut args: Vec<OsString>) -> Vec<OsString> {
     let mut skip_value = false;
     for arg in &mut args {
@@ -108,7 +162,10 @@ fn rewrite_sources(mut args: Vec<OsString>) -> Vec<OsString> {
         if text == "--" {
             break;
         }
-        if matches!(text, "-n" | "--limit" | "--timeout") {
+        if matches!(
+            text,
+            "-n" | "--limit" | "--timeout" | "--search" | "--since"
+        ) {
             skip_value = true;
             continue;
         }
@@ -123,6 +180,32 @@ fn rewrite_sources(mut args: Vec<OsString>) -> Vec<OsString> {
     args
 }
 
+fn resolve_target(name: &str, config: &Config) -> std::result::Result<Target, String> {
+    if name.eq_ignore_ascii_case("all") {
+        return Ok(Target::All);
+    }
+    if let Some(source) = Source::parse(name) {
+        return Ok(Target::BuiltIn(source));
+    }
+    if let Some(feed) = config.custom_feed(name) {
+        return Ok(Target::Custom {
+            name: feed.name.clone(),
+            url: feed.url.clone(),
+        });
+    }
+
+    let mut names: Vec<String> = Source::ALL
+        .iter()
+        .map(|source| source.name().to_string())
+        .collect();
+    names.push("all".to_string());
+    names.extend(config.feeds.iter().map(|feed| feed.name.clone()));
+    Err(format!(
+        "unknown source '{name}'; available: {}",
+        names.join(", ")
+    ))
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
 
@@ -132,21 +215,67 @@ fn main() -> ExitCode {
     let args = rewrite_sources(args);
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("news")).chain(args));
+
+    let config = match config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            return ExitCode::from(1);
+        }
+    };
+
     if cli.sources {
-        return print_sources(cli.json);
+        return print_sources(cli.json, &config);
     }
 
-    if let Some(source) = cli.source {
-        let topic = cli
-            .topic
-            .as_deref()
-            .map(str::trim)
-            .filter(|topic| !topic.is_empty());
-        if let Err(error) = source.validate_topic(topic) {
-            eprintln!("error: {error:#}");
+    let source_name = cli
+        .source
+        .as_deref()
+        .expect("clap requires a source when --sources is absent");
+    let target = match resolve_target(source_name, &config) {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("error: {error}");
             return ExitCode::from(2);
         }
+    };
+
+    let topic = cli
+        .topic
+        .as_deref()
+        .map(str::trim)
+        .filter(|topic| !topic.is_empty());
+    match &target {
+        Target::BuiltIn(source) => {
+            if let Err(error) = source.validate_topic(topic) {
+                eprintln!("error: {error:#}");
+                return ExitCode::from(2);
+            }
+        }
+        _ => {
+            if topic.is_some() {
+                eprintln!("error: {} has no topics", target.label());
+                return ExitCode::from(2);
+            }
+        }
     }
+
+    let since = match cli.since.as_deref().map(parse_since).transpose() {
+        Ok(since) => since,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let filters = Filters {
+        search: cli
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|search| !search.is_empty())
+            .map(str::to_string),
+        since,
+    };
 
     let mode = match output::Mode::resolve(cli.pager, cli.slow) {
         Ok(mode) => mode,
@@ -160,7 +289,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    match run(cli, mode) {
+    match run(cli, mode, config, target, filters) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -175,12 +304,12 @@ fn print_help() -> ExitCode {
     finish_output(result)
 }
 
-fn print_sources(json: bool) -> ExitCode {
+fn print_sources(json: bool, config: &Config) -> ExitCode {
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let result = (|| -> io::Result<()> {
         if json {
-            let sources: Vec<_> = Source::ALL
+            let mut entries: Vec<serde_json::Value> = Source::ALL
                 .iter()
                 .map(|source| {
                     serde_json::json!({
@@ -189,11 +318,21 @@ fn print_sources(json: bool) -> ExitCode {
                     })
                 })
                 .collect();
-            serde_json::to_writer_pretty(&mut out, &sources).map_err(io::Error::other)?;
+            for feed in &config.feeds {
+                entries.push(serde_json::json!({
+                    "name": feed.name,
+                    "description": format!("Custom feed from {}", feed.url),
+                    "url": feed.url,
+                }));
+            }
+            serde_json::to_writer_pretty(&mut out, &entries).map_err(io::Error::other)?;
             writeln!(out)?;
         } else {
             for source in Source::ALL {
                 writeln!(out, "{:<11} {}", source.name(), source.description())?;
+            }
+            for feed in &config.feeds {
+                writeln!(out, "{:<11} Custom feed from {}", feed.name, feed.url)?;
             }
         }
         out.flush()
@@ -213,8 +352,82 @@ fn finish_output(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn run(cli: Cli, mode: output::Mode) -> Result<()> {
-    let config = config::load()?;
+fn fetch_all(
+    client: &reqwest::blocking::Client,
+    limit: usize,
+    summary_only: bool,
+    filters: &Filters,
+) -> Result<Vec<Story>> {
+    let mut lists: Vec<VecDeque<Story>> = Vec::new();
+    let mut failures = Vec::new();
+    let mut succeeded = 0;
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = Source::ALL
+            .iter()
+            .map(|&source| {
+                scope.spawn(move || {
+                    (
+                        source,
+                        fetch::fetch(source, None, client, limit, true, filters, false),
+                    )
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            match handle.join() {
+                Ok((_, Ok(found))) => {
+                    succeeded += 1;
+                    if !found.is_empty() {
+                        lists.push(found.into());
+                    }
+                }
+                Ok((source, Err(error))) => {
+                    failures.push(format!("{}: {error:#}", source.name()));
+                }
+                Err(_) => failures.push("a source panicked".to_string()),
+            }
+        }
+    });
+
+    if succeeded == 0 {
+        bail!("no source returned stories: {}", failures.join("; "));
+    }
+    for failure in failures {
+        eprintln!("warning: {failure}");
+    }
+
+    let mut stories = Vec::new();
+    while stories.len() < limit {
+        let mut added = false;
+        for list in &mut lists {
+            if let Some(story) = list.pop_front() {
+                stories.push(story);
+                added = true;
+                if stories.len() == limit {
+                    break;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    if !stories.is_empty() {
+        fetch::enrich(&mut stories, client, summary_only);
+    }
+    Ok(stories)
+}
+
+fn run(
+    cli: Cli,
+    mode: output::Mode,
+    config: Config,
+    target: Target,
+    filters: Filters,
+) -> Result<()> {
     let limit = cli.limit.or(config.limit).unwrap_or(config::DEFAULT_LIMIT);
     let timeout = cli
         .timeout
@@ -227,10 +440,15 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
         .as_deref()
         .map(str::trim)
         .filter(|topic| !topic.is_empty());
-    let source = cli
-        .source
-        .expect("clap requires a source when --sources is absent");
-    let stories = fetch::fetch(source, topic, &client, limit, cli.summary)?;
+    let stories = match &target {
+        Target::All => fetch_all(&client, limit, cli.summary, &filters)?,
+        Target::BuiltIn(source) => {
+            fetch::fetch(*source, topic, &client, limit, cli.summary, &filters, true)?
+        }
+        Target::Custom { name, url } => {
+            fetch::fetch_custom(name, url, &client, limit, cli.summary, &filters)?
+        }
+    };
 
     let now = Utc::now();
     let width = terminal_width();
@@ -242,6 +460,7 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
             .iter()
             .map(|story| {
                 serde_json::json!({
+                    "source": story.source,
                     "title": story.title,
                     "url": story.url,
                     "published": story.published.map(|date| date.to_rfc3339()),
@@ -253,7 +472,7 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
             })
             .collect();
         let value = serde_json::json!({
-            "source": source.name(),
+            "source": target.label(),
             "topic": topic,
             "stories": stories,
         });
@@ -279,7 +498,7 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
             let mut buffer = Vec::new();
             let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
             for story in &stories {
-                renderer.print_story(source, topic, story, now, cli.summary)?;
+                renderer.print_story(topic, story, now, cli.summary)?;
             }
             renderer.flush()?;
             let text = String::from_utf8_lossy(&buffer);
@@ -291,7 +510,7 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
             let mut out = BufWriter::new(stdout.lock());
             let mut renderer = Renderer::new(&mut out, width, !cli.no_links, theme, cpm);
             for story in &stories {
-                renderer.print_story(source, topic, story, now, cli.summary)?;
+                renderer.print_story(topic, story, now, cli.summary)?;
             }
             renderer.flush()
         }
@@ -307,11 +526,13 @@ fn run(cli: Cli, mode: output::Mode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FeedConfig;
+    use chrono::TimeZone;
 
     #[test]
     fn parses_one_source_and_topic() {
         let cli = Cli::try_parse_from(["news", "hackernews", "ask"]).unwrap();
-        assert_eq!(cli.source, Some(Source::Hn));
+        assert_eq!(cli.source.as_deref(), Some("hackernews"));
         assert_eq!(cli.topic.as_deref(), Some("ask"));
         assert!(!cli.no_links);
         assert!(!cli.sources);
@@ -347,6 +568,20 @@ mod tests {
             ]
         );
 
+        let args = vec![
+            OsString::from("--search"),
+            OsString::from("sources"),
+            OsString::from("sources"),
+        ];
+        assert_eq!(
+            rewrite_sources(args),
+            vec![
+                OsString::from("--search"),
+                OsString::from("sources"),
+                OsString::from("--sources")
+            ]
+        );
+
         let args = vec![OsString::from("bbc"), OsString::from("sources")];
         assert_eq!(rewrite_sources(args.clone()), args);
     }
@@ -369,5 +604,44 @@ mod tests {
     fn help_has_no_terminal_styling() {
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains('\x1b'));
+    }
+
+    #[test]
+    fn resolves_builtin_all_and_custom_sources() {
+        let config = Config {
+            limit: None,
+            timeout: None,
+            feeds: vec![FeedConfig {
+                name: "lwn".to_string(),
+                url: "https://lwn.net/headlines/rss".to_string(),
+            }],
+        };
+
+        assert!(matches!(resolve_target("all", &config), Ok(Target::All)));
+        assert!(matches!(
+            resolve_target("HN", &config),
+            Ok(Target::BuiltIn(Source::Hn))
+        ));
+        match resolve_target("LWN", &config) {
+            Ok(Target::Custom { name, url }) => {
+                assert_eq!(name, "lwn");
+                assert_eq!(url, "https://lwn.net/headlines/rss");
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+        assert!(resolve_target("nope", &config).is_err());
+    }
+
+    #[test]
+    fn parses_since_dates_and_windows() {
+        assert_eq!(
+            parse_since("2026-12-03").unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 3, 0, 0, 0).unwrap()
+        );
+        assert!(parse_since("7d").unwrap() < Utc::now());
+        assert!(parse_since("48h").unwrap() < Utc::now());
+        for value in ["nope", "2026-13-01", "-1d", "1w"] {
+            assert!(parse_since(value).is_err(), "{value}");
+        }
     }
 }

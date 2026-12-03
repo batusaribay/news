@@ -23,14 +23,21 @@ post in each entry.
 
 By default it prints the full article text. Omarchy and DHH supply the full
 article in their feeds; BBC, Hacker News, and Lobsters pages are fetched and
-extracted when needed. If extraction fails, the short feed summary is used. `--summary` forces
-the short version, and `--json` prints the same data as structured output.
+extracted when needed. If extraction fails, the short feed summary is used.
+`--summary` forces the short version, and `--json` prints the same data as
+structured output.
+
+Hacker News is read through the Algolia API, with the `best` list from the
+Firebase API, so points and comments come from Hacker News itself. `all` fetches
+the built-in sources in parallel and interleaves them, taking the newest story
+from each source in turn. Feeds declared in the config are used like built-in
+sources. `--search` and `--since` filter the fetched stories before article
+text is downloaded.
+
 Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. Output goes to stdout by default. `--pager` uses
 `$PAGER`, or less when it is unset, and `--slow` prints at 1200 characters per
-minute. The two flags are mutually exclusive. One source is fetched per run;
-there is no
-aggregate mode.
+minute. The two flags are mutually exclusive.
 
 ## Usage
 
@@ -39,12 +46,14 @@ news [OPTIONS] [SOURCE] [TOPIC]
 
 Arguments:
   [SOURCE]  News source [bbc, dhh, github, hackernews, lobsters, omarchy,
-            omarchy-releases]
+            omarchy-releases, all, or a configured feed]
   [TOPIC]   Topic or time range for the source
 
 Options:
   -n, --limit <N>       Number of stories (default: 8)
       --summary         Show a short summary instead of the full article
+      --search <TEXT>   Only stories whose title or summary contains TEXT
+      --since <WHEN>    Only stories published since YYYY-MM-DD, 7d, or 48h
       --json            Print JSON instead of formatted text
       --pager           Page output through $PAGER, or less
       --slow            Print output at 1200 characters per minute
@@ -61,6 +70,9 @@ news bbc sport
 news dhh
 news github monthly
 news hackernews ask
+news all -n 5 --summary
+news --search rust hackernews
+news --since 2d bbc
 news --summary bbc
 news --slow bbc
 news --json bbc -n 5
@@ -72,7 +84,12 @@ news sources
 
 The default topic is each source's front page or daily range. BBC, GitHub,
 Hacker News, and Lobsters accept their usual topic or time-range names;
-`dhh`, `omarchy`, and `omarchy-releases` have no topics.
+`dhh`, `omarchy`, and `omarchy-releases` have no topics. `all` uses each
+source's default topic.
+
+Custom feeds are declared in the config with a name and a URL, then used like
+any built-in source. They have no topics. `--search` and `--since` filter the
+stories fetched for the run, not the whole archive.
 
 ## Config
 
@@ -83,6 +100,10 @@ apply otherwise.
 ```toml
 limit = 8
 timeout = 15
+
+[[feeds]]
+name = "lwn"
+url = "https://lwn.net/headlines/rss"
 ```
 
 ## Installation

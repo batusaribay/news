@@ -1,9 +1,12 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+
+use crate::source::Source;
 
 pub const DEFAULT_LIMIT: usize = 8;
 pub const DEFAULT_TIMEOUT: u64 = 15;
@@ -13,9 +16,23 @@ pub const DEFAULT_TIMEOUT: u64 = 15;
 pub struct Config {
     pub limit: Option<usize>,
     pub timeout: Option<u64>,
+    pub feeds: Vec<FeedConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedConfig {
+    pub name: String,
+    pub url: String,
 }
 
 impl Config {
+    pub fn custom_feed(&self, name: &str) -> Option<&FeedConfig> {
+        self.feeds
+            .iter()
+            .find(|feed| feed.name.eq_ignore_ascii_case(name))
+    }
+
     fn validate(&self) -> Result<()> {
         if self.limit.is_some_and(|limit| !(1..=100).contains(&limit)) {
             anyhow::bail!(
@@ -32,6 +49,41 @@ impl Config {
                 config_path().display()
             );
         }
+
+        let mut seen = HashSet::new();
+        for feed in &self.feeds {
+            let name = feed.name.trim();
+            if name.is_empty() {
+                anyhow::bail!("a feed in {} has an empty name", config_path().display());
+            }
+            if !name.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            }) {
+                anyhow::bail!(
+                    "feed name '{name}' in {} may only use letters, numbers, '-', '_', or '.'",
+                    config_path().display()
+                );
+            }
+            if name.eq_ignore_ascii_case("all") || Source::parse(name).is_some() {
+                anyhow::bail!(
+                    "feed name '{name}' in {} is reserved",
+                    config_path().display()
+                );
+            }
+            if !seen.insert(name.to_ascii_lowercase()) {
+                anyhow::bail!(
+                    "duplicate feed name '{name}' in {}",
+                    config_path().display()
+                );
+            }
+            if !(feed.url.starts_with("https://") || feed.url.starts_with("http://")) {
+                anyhow::bail!(
+                    "feed '{name}' in {} needs an http or https URL",
+                    config_path().display()
+                );
+            }
+        }
+
         Ok(())
     }
 }

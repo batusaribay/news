@@ -5,6 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use dom_smoothie::{Config, Readability};
 use flate2::read::GzDecoder;
 use reqwest::blocking::Client;
@@ -14,12 +15,39 @@ use rss::{Channel, Item};
 use scraper::{ElementRef, Html, Selector};
 use serde_json::Value;
 
-use crate::source::{Source, github_trending_url};
+use crate::source::{HnTopic, Source, github_trending_url, hn_topic};
 use crate::story::{Story, clean_text, excerpt, hn_details, host_of, parse_date};
 
 const MAX_FEED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;
+const HN_ITEM: &str = "https://news.ycombinator.com/item?id=";
+
+#[derive(Default, Clone)]
+pub struct Filters {
+    pub search: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+}
+
+impl Filters {
+    fn keep(&self, story: &Story) -> bool {
+        if let Some(since) = self.since {
+            match story.published {
+                Some(published) if published >= since => {}
+                _ => return false,
+            }
+        }
+        if let Some(search) = &self.search {
+            let search = search.to_lowercase();
+            let summary = story.summary.as_deref().unwrap_or("");
+            let haystack = format!("{} {summary}", story.title).to_lowercase();
+            if !haystack.contains(&search) {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 /// Shared HTTP client: bounded redirects, no local destinations.
 pub fn client(timeout: Duration) -> Result<Client> {
@@ -72,23 +100,27 @@ pub fn fetch(
     client: &Client,
     limit: usize,
     summary_only: bool,
+    filters: &Filters,
+    enrich: bool,
 ) -> Result<Vec<Story>> {
-    if source == Source::Github {
-        return fetch_github_trending(client, limit, topic);
-    }
-    if source == Source::OmarchyReleases {
-        if topic.is_some() {
-            bail!("Omarchy Releases has no topics");
+    let mut stories = match source {
+        Source::Github => fetch_github_trending(client, limit, topic)?,
+        Source::Hn => fetch_hn(client, topic, limit)?,
+        Source::OmarchyReleases => {
+            if topic.is_some() {
+                bail!("Omarchy Releases has no topics");
+            }
+            fetch_omarchy_releases(client, limit, summary_only)?
         }
-        return fetch_omarchy_releases(client, limit, summary_only);
-    }
-
-    let url = source.feed_url(topic)?;
-    let body = get_text(client, &url)?;
-    let mut stories = if source == Source::Dhh {
-        parse_atom(source, &body, limit)?
-    } else {
-        parse_feed(source, &body, limit)?
+        _ => {
+            let url = source.feed_url(topic)?;
+            let body = get_text(client, &url)?;
+            if source == Source::Dhh {
+                parse_atom(source.label(), &body, limit)?
+            } else {
+                parse_feed(Some(source), source.label(), &body, limit)?
+            }
+        }
     };
 
     if summary_only {
@@ -96,20 +128,211 @@ pub fn fetch(
             story.full = None;
         }
     }
+    stories.retain(|story| filters.keep(story));
 
-    enrich_articles(&mut stories, client, summary_only);
+    if enrich && source != Source::Github {
+        enrich_articles(&mut stories, client, summary_only);
+    }
 
     Ok(stories)
 }
 
-fn parse_feed(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
+/// Fetch an arbitrary RSS or Atom feed configured by the user.
+pub fn fetch_custom(
+    name: &str,
+    url: &str,
+    client: &Client,
+    limit: usize,
+    summary_only: bool,
+    filters: &Filters,
+) -> Result<Vec<Story>> {
+    let body = get_text(client, url)?;
+    let mut stories = if looks_like_atom(&body) {
+        parse_atom(name, &body, limit)?
+    } else {
+        parse_feed(None, name, &body, limit)?
+    };
+
+    if summary_only {
+        for story in &mut stories {
+            story.full = None;
+        }
+    }
+    stories.retain(|story| filters.keep(story));
+    enrich_articles(&mut stories, client, summary_only);
+    Ok(stories)
+}
+
+fn looks_like_atom(body: &str) -> bool {
+    let start = body.trim_start();
+    start.starts_with("<feed") || (start.starts_with("<?xml") && body.contains("<feed"))
+}
+
+/// Fetch article text for stories that are already selected.
+pub fn enrich(stories: &mut [Story], client: &Client, summary_only: bool) {
+    enrich_articles(stories, client, summary_only);
+}
+
+fn fetch_hn(client: &Client, topic: Option<&str>, limit: usize) -> Result<Vec<Story>> {
+    let topic = hn_topic(topic)?;
+    if topic == HnTopic::Best {
+        return fetch_hn_best(client, limit);
+    }
+
+    let tags = match topic {
+        HnTopic::FrontPage => "front_page",
+        HnTopic::Newest => "story",
+        HnTopic::Ask => "ask_stories",
+        HnTopic::Show => "show_stories",
+        HnTopic::Jobs => "job_stories",
+        HnTopic::Best => unreachable!("best is handled above"),
+    };
+    let endpoint = if topic == HnTopic::Newest {
+        "search_by_date"
+    } else {
+        "search"
+    };
+    let url = format!("https://hn.algolia.com/api/v1/{endpoint}?tags={tags}&hitsPerPage={limit}");
+    let body = get_text(client, &url)?;
+    parse_hn_algolia(&body, limit)
+}
+
+fn parse_hn_algolia(body: &str, limit: usize) -> Result<Vec<Story>> {
+    let json: Value =
+        serde_json::from_str(body).context("could not parse the Hacker News response")?;
+    let hits = json["hits"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Hacker News returned an unexpected response"))?;
+
+    let stories: Vec<Story> = hits.iter().filter_map(hn_story).take(limit).collect();
+    if stories.is_empty() {
+        bail!("Hacker News returned no stories");
+    }
+    Ok(stories)
+}
+
+fn hn_story(hit: &Value) -> Option<Story> {
+    let id = hit["objectID"].as_str()?;
+    let title = clean_text(hit["title"].as_str().unwrap_or_default());
+    if title.is_empty() {
+        return None;
+    }
+
+    let external = hit["url"].as_str().unwrap_or_default().trim();
+    let url = if external.starts_with("http") {
+        external.to_string()
+    } else {
+        format!("{HN_ITEM}{id}")
+    };
+    let summary = hit["story_text"]
+        .as_str()
+        .map(clean_text)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| excerpt(&text, 900));
+
+    Some(Story {
+        source: Source::Hn.label().to_string(),
+        title,
+        url: url.clone(),
+        published: parse_date(hit["created_at"].as_str()),
+        summary,
+        full: None,
+        details: hn_counts(hit["points"].as_u64(), hit["num_comments"].as_u64()),
+        domain: external
+            .starts_with("http")
+            .then(|| host_of(&url))
+            .flatten(),
+    })
+}
+
+fn fetch_hn_best(client: &Client, limit: usize) -> Result<Vec<Story>> {
+    const BEST: &str = "https://hacker-news.firebaseio.com/v0/beststories.json";
+    let body = get_text(client, BEST)?;
+    let ids: Vec<u64> =
+        serde_json::from_str(&body).context("could not parse the Hacker News best list")?;
+
+    let mut stories = Vec::new();
+    for id in ids.into_iter().take(limit) {
+        let url = format!("https://hacker-news.firebaseio.com/v0/item/{id}.json");
+        let Ok(item) = get_text(client, &url) else {
+            continue;
+        };
+        if let Some(story) = hn_item_story(&item) {
+            stories.push(story);
+        }
+    }
+
+    if stories.is_empty() {
+        bail!("Hacker News returned no stories");
+    }
+    Ok(stories)
+}
+
+fn hn_item_story(body: &str) -> Option<Story> {
+    let item: Value = serde_json::from_str(body).ok()?;
+    if item["type"].as_str() != Some("story") {
+        return None;
+    }
+    let id = item["id"].as_u64()?;
+    let title = clean_text(item["title"].as_str()?);
+    if title.is_empty() {
+        return None;
+    }
+
+    let external = item["url"].as_str().unwrap_or_default().trim();
+    let url = if external.starts_with("http") {
+        external.to_string()
+    } else {
+        format!("{HN_ITEM}{id}")
+    };
+    let summary = item["text"]
+        .as_str()
+        .map(clean_text)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| excerpt(&text, 900));
+
+    Some(Story {
+        source: Source::Hn.label().to_string(),
+        title,
+        url: url.clone(),
+        published: item["time"]
+            .as_i64()
+            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0)),
+        summary,
+        full: None,
+        details: hn_counts(item["score"].as_u64(), item["descendants"].as_u64()),
+        domain: external
+            .starts_with("http")
+            .then(|| host_of(&url))
+            .flatten(),
+    })
+}
+
+fn hn_counts(points: Option<u64>, comments: Option<u64>) -> Vec<String> {
+    let mut details = Vec::new();
+    if let Some(points) = points {
+        details.push(format!(
+            "{points} {}",
+            if points == 1 { "point" } else { "points" }
+        ));
+    }
+    if let Some(comments) = comments {
+        details.push(format!(
+            "{comments} {}",
+            if comments == 1 { "comment" } else { "comments" }
+        ));
+    }
+    details
+}
+
+fn parse_feed(source: Option<Source>, label: &str, body: &str, limit: usize) -> Result<Vec<Story>> {
     let channel = Channel::read_from(body.as_bytes())
-        .with_context(|| format!("could not parse the {} feed", source.label()))?;
+        .with_context(|| format!("could not parse the {label} feed"))?;
 
     let stories: Vec<Story> = channel
         .items()
         .iter()
-        .filter_map(|item| story_from_item(source, item))
+        .filter_map(|item| story_from_item(source, label, item))
         .take(limit)
         .collect();
 
@@ -120,14 +343,14 @@ fn parse_feed(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
     Ok(stories)
 }
 
-fn parse_atom(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
+fn parse_atom(label: &str, body: &str, limit: usize) -> Result<Vec<Story>> {
     let feed = atom_syndication::Feed::read_from(body.as_bytes())
-        .with_context(|| format!("could not parse the {} feed", source.label()))?;
+        .with_context(|| format!("could not parse the {label} feed"))?;
 
     let stories: Vec<Story> = feed
         .entries()
         .iter()
-        .filter_map(atom_story)
+        .filter_map(|entry| atom_story(label, entry))
         .take(limit)
         .collect();
 
@@ -138,7 +361,7 @@ fn parse_atom(source: Source, body: &str, limit: usize) -> Result<Vec<Story>> {
     Ok(stories)
 }
 
-fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
+fn atom_story(label: &str, entry: &atom_syndication::Entry) -> Option<Story> {
     let title = clean_text(entry.title().as_str());
     if title.is_empty() {
         return None;
@@ -162,6 +385,7 @@ fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
     let full = (!paragraphs.is_empty()).then_some(paragraphs);
 
     Some(Story {
+        source: label.to_string(),
         title,
         url,
         published: entry
@@ -174,7 +398,7 @@ fn atom_story(entry: &atom_syndication::Entry) -> Option<Story> {
     })
 }
 
-fn story_from_item(source: Source, item: &Item) -> Option<Story> {
+fn story_from_item(source: Option<Source>, label: &str, item: &Item) -> Option<Story> {
     let title = clean_text(item.title()?);
     if title.is_empty() {
         return None;
@@ -198,30 +422,37 @@ fn story_from_item(source: Source, item: &Item) -> Option<Story> {
     let mut full = None;
 
     match source {
-        Source::Bbc | Source::Omarchy => {
+        Some(Source::Bbc) | Some(Source::Omarchy) => {
             summary = item
                 .description()
                 .and_then(|description| excerpt(description, 900))
                 .or_else(|| item.content().and_then(|content| excerpt(content, 900)));
 
-            if source == Source::Omarchy {
+            if source == Some(Source::Omarchy) {
                 full = item.content().and_then(|content| {
                     let paragraphs = html_to_paragraphs(content);
                     (!paragraphs.is_empty()).then_some(paragraphs)
                 });
             }
         }
-        Source::Dhh => {}
-        Source::Hn => details = hn_details(item.description().unwrap_or_default()),
-        Source::Lobsters | Source::Github | Source::OmarchyReleases => {}
+        Some(Source::Dhh) => {}
+        Some(Source::Hn) => details = hn_details(item.description().unwrap_or_default()),
+        Some(Source::Lobsters) | Some(Source::Github) | Some(Source::OmarchyReleases) => {}
+        None => {
+            summary = item
+                .description()
+                .and_then(|description| excerpt(description, 900))
+                .or_else(|| item.content().and_then(|content| excerpt(content, 900)));
+        }
     }
 
     let domain = match source {
-        Source::Bbc | Source::Dhh | Source::Omarchy | Source::Github => None,
+        Some(Source::Bbc | Source::Dhh | Source::Omarchy | Source::Github) => None,
         _ => host_of(&url),
     };
 
     Some(Story {
+        source: label.to_string(),
         title,
         url,
         published: parse_date(item.pub_date()),
@@ -237,9 +468,7 @@ fn fetch_omarchy_releases(client: &Client, limit: usize, summary_only: bool) -> 
     let body = get_text(client, URL)?;
     let releases: Value =
         serde_json::from_str(&body).context("could not parse the Omarchy releases")?;
-    let mut stories = parse_omarchy_releases(&releases, limit, summary_only)?;
-    enrich_articles(&mut stories, client, summary_only);
-    Ok(stories)
+    parse_omarchy_releases(&releases, limit, summary_only)
 }
 
 fn parse_omarchy_releases(value: &Value, limit: usize, summary_only: bool) -> Result<Vec<Story>> {
@@ -274,6 +503,7 @@ fn parse_omarchy_releases(value: &Value, limit: usize, summary_only: bool) -> Re
                 details.push("prerelease".to_string());
             }
             Some(Story {
+                source: Source::OmarchyReleases.label().to_string(),
                 title: clean_text(name),
                 url: url.to_string(),
                 published: crate::story::parse_date(release["published_at"].as_str()),
@@ -680,6 +910,7 @@ fn fetch_github_trending(client: &Client, limit: usize, topic: Option<&str>) -> 
         }
 
         stories.push(Story {
+            source: Source::Github.label().to_string(),
             title: repo.to_string(),
             url: format!("https://github.com/{repo}"),
             published: None,
@@ -754,7 +985,7 @@ mod tests {
 
     #[test]
     fn feed_descriptions_become_article_text() {
-        let stories = parse_feed(Source::Bbc, BBC_FEED, 8).unwrap();
+        let stories = parse_feed(Some(Source::Bbc), "BBC News", BBC_FEED, 8).unwrap();
         assert_eq!(
             stories[0].summary.as_deref(),
             Some("The US has not confirmed the Ukrainian president's comments.")
@@ -764,13 +995,13 @@ mod tests {
 
     #[test]
     fn limits_are_applied() {
-        let stories = parse_feed(Source::Bbc, BBC_FEED, 1).unwrap();
+        let stories = parse_feed(Some(Source::Bbc), "BBC News", BBC_FEED, 1).unwrap();
         assert_eq!(stories.len(), 1);
     }
 
     #[test]
     fn malformed_feeds_are_errors() {
-        assert!(parse_feed(Source::Bbc, "definitely not xml", 5).is_err());
+        assert!(parse_feed(Some(Source::Bbc), "BBC News", "definitely not xml", 5).is_err());
     }
 
     #[test]
@@ -904,7 +1135,7 @@ mod tests {
 </entry>
 </feed>"#;
 
-        let stories = parse_atom(Source::Dhh, DHH_FEED, 8).unwrap();
+        let stories = parse_atom("DHH", DHH_FEED, 8).unwrap();
         assert_eq!(stories.len(), 1);
         assert_eq!(stories[0].title, "First post");
         assert_eq!(stories[0].url, "https://world.hey.com/dhh/first-post");
@@ -922,5 +1153,78 @@ mod tests {
         let paragraph = selector("p");
         let text = element_text(document.select(&paragraph).next().unwrap());
         assert_eq!(text, "safe [31mtext");
+    }
+
+    #[test]
+    fn parses_algolia_hits() {
+        let body = r#"{"hits":[
+            {"objectID":"1","title":"Ask HN: Do things","url":null,"points":10,"num_comments":2,"created_at":"2026-12-01T10:00:00Z","story_text":"Hello"},
+            {"objectID":"2","title":"External","url":"https://example.com/x","points":1,"num_comments":0,"created_at":"2026-12-02T10:00:00Z","story_text":null}
+        ]}"#;
+        let stories = parse_hn_algolia(body, 5).expect("parsed hits");
+        assert_eq!(stories.len(), 2);
+        assert_eq!(stories[0].source, "Hacker News");
+        assert_eq!(stories[0].url, "https://news.ycombinator.com/item?id=1");
+        assert_eq!(stories[0].details, vec!["10 points", "2 comments"]);
+        assert!(
+            stories[0]
+                .summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("Hello")
+        );
+        assert_eq!(stories[1].domain.as_deref(), Some("example.com"));
+        assert_eq!(stories[1].details, vec!["1 point", "0 comments"]);
+    }
+
+    #[test]
+    fn parses_a_firebase_item() {
+        let body = r#"{"id":42,"type":"story","title":"T","url":"https://example.com/a","score":7,"descendants":3,"time":1764670000}"#;
+        let story = hn_item_story(body).expect("parsed item");
+        assert_eq!(story.details, vec!["7 points", "3 comments"]);
+        assert!(story.published.is_some());
+        assert_eq!(story.domain.as_deref(), Some("example.com"));
+        assert!(hn_item_story(r#"{"id":1,"type":"comment"}"#).is_none());
+    }
+
+    #[test]
+    fn filters_stories_by_search_and_date() {
+        let now = Utc::now();
+        let story = Story {
+            source: "Hacker News".to_string(),
+            title: "Rust in the kernel".to_string(),
+            url: "https://example.com".to_string(),
+            published: Some(now),
+            summary: Some("A discussion about memory safety.".to_string()),
+            full: None,
+            details: Vec::new(),
+            domain: None,
+        };
+
+        let matching = Filters {
+            search: Some("memory".to_string()),
+            since: Some(now - chrono::Duration::hours(1)),
+        };
+        assert!(matching.keep(&story));
+
+        let old = Filters {
+            search: None,
+            since: Some(now + chrono::Duration::hours(1)),
+        };
+        assert!(!old.keep(&story));
+
+        let missing = Filters {
+            search: Some("python".to_string()),
+            since: None,
+        };
+        assert!(!missing.keep(&story));
+
+        let undated = Filters {
+            search: None,
+            since: Some(now),
+        };
+        let mut story = story;
+        story.published = None;
+        assert!(!undated.keep(&story));
     }
 }

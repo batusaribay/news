@@ -5,7 +5,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use textwrap::wrap;
 
-use crate::source::Source;
 use crate::story::{Story, relative_time};
 use crate::theme::{Role, Theme};
 
@@ -34,7 +33,6 @@ impl<W: Write> Renderer<W> {
 
     pub fn print_story(
         &mut self,
-        source: Source,
         topic: Option<&str>,
         story: &Story,
         now: DateTime<Utc>,
@@ -50,7 +48,7 @@ impl<W: Write> Renderer<W> {
             writeln!(self.out, "{}", self.theme.paint(Role::Heading, &line))?;
         }
 
-        let mut metadata = vec![source.label().to_string()];
+        let mut metadata = vec![story.source.clone()];
         if let Some(topic) = topic.map(str::trim).filter(|topic| !topic.is_empty()) {
             metadata.push(topic.to_ascii_lowercase());
         }
@@ -143,6 +141,7 @@ mod tests {
 
     fn sample_story(title: &str, summary: &str) -> Story {
         Story {
+            source: "Hacker News".to_string(),
             title: title.to_string(),
             url: "https://example.com/story".to_string(),
             published: Some(Utc.with_ymd_and_hms(2026, 11, 15, 10, 0, 0).unwrap()),
@@ -159,9 +158,7 @@ mod tests {
         {
             let mut renderer = Renderer::new(&mut buffer, 60, links, Theme::plain(), None);
             for story in stories {
-                renderer
-                    .print_story(Source::Hn, None, story, now, false)
-                    .unwrap();
+                renderer.print_story(None, story, now, false).unwrap();
             }
             renderer.flush().unwrap();
         }
@@ -222,9 +219,7 @@ mod tests {
         let mut buffer = Vec::new();
         {
             let mut renderer = Renderer::new(&mut buffer, 60, true, Theme::plain(), None);
-            renderer
-                .print_story(Source::Hn, None, &story, now, true)
-                .unwrap();
+            renderer.print_story(None, &story, now, true).unwrap();
         }
         let output = String::from_utf8(buffer).unwrap();
 
@@ -240,7 +235,7 @@ mod tests {
             {
                 let mut renderer = Renderer::new(&mut buffer, 60, true, Theme::plain(), cpm);
                 renderer
-                    .print_story(Source::Hn, None, &story, Utc::now(), false)
+                    .print_story(None, &story, Utc::now(), false)
                     .unwrap();
                 renderer.flush().unwrap();
             }
@@ -255,14 +250,10 @@ mod tests {
         let mut buffer = Vec::new();
         {
             let mut renderer = Renderer::new(&mut buffer, 60, true, Theme::plain(), None);
+            let mut story = sample_story("Headline", "Text.");
+            story.source = "BBC News".to_string();
             renderer
-                .print_story(
-                    Source::Bbc,
-                    Some("Sport"),
-                    &sample_story("Headline", "Text."),
-                    now,
-                    false,
-                )
+                .print_story(Some("Sport"), &story, now, false)
                 .unwrap();
         }
         let output = String::from_utf8(buffer).unwrap();
@@ -272,6 +263,7 @@ mod tests {
     #[test]
     fn metadata_breaks_without_dangling_separators() {
         let story = Story {
+            source: "Hacker News".to_string(),
             title: "Short headline".to_string(),
             url: "https://apps.apple.com/app".to_string(),
             published: Some(Utc.with_ymd_and_hms(2026, 11, 15, 11, 0, 0).unwrap()),
@@ -285,7 +277,7 @@ mod tests {
         {
             let mut renderer = Renderer::new(&mut buffer, 34, false, Theme::plain(), None);
             renderer
-                .print_story(Source::Hn, None, &story, Utc::now(), false)
+                .print_story(None, &story, Utc::now(), false)
                 .unwrap();
         }
         let output = String::from_utf8(buffer).unwrap();
