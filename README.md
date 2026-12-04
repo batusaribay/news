@@ -31,8 +31,10 @@ Hacker News is read through the Algolia API, with the `best` list from the
 Firebase API, so points and comments come from Hacker News itself. `all` fetches
 the built-in sources in parallel and interleaves them, taking the newest story
 from each source in turn. Feeds declared in the config are used like built-in
-sources. `--search` and `--since` filter the fetched stories before article
-text is downloaded.
+sources but have no topics. Each built-in source has a default topic; BBC,
+GitHub, Hacker News, and Lobsters accept their usual topic or time-range names,
+while `dhh`, `omarchy`, and `omarchy-releases` have none. `--search` and
+`--since` filter the fetched stories before article text is downloaded.
 
 Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. Output goes to stdout by default. `--pager` uses
@@ -80,22 +82,9 @@ news omarchy-releases
 news sources
 ```
 
-## Notes
-
-The default topic is each source's front page or daily range. BBC, GitHub,
-Hacker News, and Lobsters accept their usual topic or time-range names;
-`dhh`, `omarchy`, and `omarchy-releases` have no topics. `all` uses each
-source's default topic.
-
-Custom feeds are declared in the config with a name and a URL, then used like
-any built-in source. They have no topics. `--search` and `--since` filter the
-stories fetched for the run, not the whole archive.
-
 ## Config
 
-Optional. Reads `~/.config/news/config.toml` if present, or
-`%APPDATA%\news\config.toml` on Windows. Flags override the file; defaults
-apply otherwise.
+**Path:** `~/.config/news/config.toml`
 
 ```toml
 limit = 8
