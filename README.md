@@ -39,7 +39,9 @@ while `dhh`, `omarchy`, and `omarchy-releases` have none. `--search` and
 Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. Output goes to stdout by default. `--pager` uses
 `$PAGER`, or less when it is unset, and `--slow` prints at 1200 characters per
-minute. The two flags are mutually exclusive.
+minute. The two flags are mutually exclusive. `--speak` reads the stories aloud
+through a local Piper voice (`en_GB-jenny_dioco-medium` by default) and cannot
+be combined with `--pager`, `--slow`, or `--json`.
 
 ## Usage
 
@@ -56,11 +58,12 @@ Options:
       --summary         Show a short summary instead of the full article
       --search <TEXT>   Only stories whose title or summary contains TEXT
       --since <WHEN>    Only stories published since YYYY-MM-DD, 7d, or 48h
-      --json            Print JSON instead of formatted text
       --pager           Page output through $PAGER, or less
       --slow            Print output at 1200 characters per minute
+      --speak           Read the stories aloud with Piper
       --sources         List sources and exit
       --no-links        Do not print article URLs
+      --json            Print JSON instead of formatted text
       --timeout <SECS>  HTTP timeout in seconds (default: 15)
   -h, --help            Print help
   -V, --version         Print version
@@ -77,6 +80,7 @@ news --search rust hackernews
 news --since 2d bbc
 news --summary bbc
 news --slow bbc
+news --speak bbc
 news --json bbc -n 5
 news omarchy-releases
 news sources
@@ -84,7 +88,7 @@ news sources
 
 ## Config
 
-**Path:** `~/.config/news/config.toml`
+`~/.config/news/config.toml`
 
 ```toml
 limit = 8
@@ -98,7 +102,8 @@ url = "https://lwn.net/headlines/rss"
 ## Installation
 
 **Requirements:** Rust 1.88+, `git`, a C toolchain, and CMake for the TLS
-dependency.
+dependency. `--speak` also needs
+[Piper 1.9+ with an English voice](https://github.com/batusaribay/tools#speech-setup).
 
 ```bash
 cargo install --git https://github.com/batusaribay/news.git --locked

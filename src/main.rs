@@ -1,6 +1,5 @@
 mod config;
 mod fetch;
-mod output;
 mod render;
 mod source;
 mod story;
@@ -26,6 +25,7 @@ use crate::story::Story;
 use crate::theme::Theme;
 
 const DEFAULT_CPM: u32 = 1200;
+const SPEECH_WIDTH: usize = 1_000_000;
 
 /// A Rust CLI to read news articles
 #[derive(Debug, Parser)]
@@ -68,6 +68,10 @@ struct Cli {
     /// Print output at 1200 characters per minute
     #[arg(long, conflicts_with_all = ["pager", "json"])]
     slow: bool,
+
+    /// Read the stories aloud with Piper
+    #[arg(long, conflicts_with_all = ["json", "pager", "slow"])]
+    speak: bool,
 
     /// List sources and exit
     #[arg(long)]
@@ -517,10 +521,30 @@ fn run(
     };
 
     match printed {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if cli.speak {
+                speak_stories(&stories, topic, now, &cli)?;
+            }
+            Ok(())
+        }
         Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(error).context("could not write output"),
     }
+}
+
+fn speak_stories(
+    stories: &[Story],
+    topic: Option<&str>,
+    now: DateTime<Utc>,
+    cli: &Cli,
+) -> Result<()> {
+    let mut buffer = Vec::new();
+    let mut renderer = Renderer::new(&mut buffer, SPEECH_WIDTH, false, Theme::plain(), None);
+    for story in stories {
+        renderer.print_story(topic, story, now, cli.summary)?;
+    }
+    renderer.flush()?;
+    speak::say(&String::from_utf8_lossy(&buffer)).map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]

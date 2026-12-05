@@ -90,6 +90,18 @@ fn invalid_since_is_a_usage_error() {
 }
 
 #[test]
+fn speak_rejects_other_output_modes() {
+    for args in [
+        ["--speak", "--json", "bbc"],
+        ["--speak", "--pager", "bbc"],
+        ["--speak", "--slow", "bbc"],
+    ] {
+        let out = news(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
 fn pager_requires_a_terminal() {
     let out = news(&["--pager", "bbc"]);
     assert_eq!(out.status.code(), Some(2));
