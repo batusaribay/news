@@ -145,6 +145,7 @@ pub fn fetch_custom(
     limit: usize,
     summary_only: bool,
     filters: &Filters,
+    enrich: bool,
 ) -> Result<Vec<Story>> {
     let body = get_text(client, url)?;
     let mut stories = if looks_like_atom(&body) {
@@ -159,7 +160,9 @@ pub fn fetch_custom(
         }
     }
     stories.retain(|story| filters.keep(story));
-    enrich_articles(&mut stories, client, summary_only);
+    if enrich {
+        enrich_articles(&mut stories, client, summary_only);
+    }
     Ok(stories)
 }
 

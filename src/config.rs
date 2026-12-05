@@ -16,6 +16,7 @@ pub const DEFAULT_TIMEOUT: u64 = 15;
 pub struct Config {
     pub limit: Option<usize>,
     pub timeout: Option<u64>,
+    pub wrap: Option<bool>,
     pub feeds: Vec<FeedConfig>,
 }
 
@@ -137,10 +138,11 @@ mod tests {
 
     #[test]
     fn accepts_valid_values() {
-        let config: Config = toml::from_str("limit = 3\ntimeout = 20").unwrap();
+        let config: Config = toml::from_str("limit = 3\ntimeout = 20\nwrap = false").unwrap();
         config.validate().unwrap();
         assert_eq!(config.limit, Some(3));
         assert_eq!(config.timeout, Some(20));
+        assert_eq!(config.wrap, Some(false));
     }
 
     #[test]

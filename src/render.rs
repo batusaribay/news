@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::thread::sleep;
 use std::time::Duration;
@@ -44,7 +45,7 @@ impl<W: Write> Renderer<W> {
             self.printed = true;
         }
 
-        for line in wrap(&story.title, self.width) {
+        for line in wrap_text(&story.title, self.width) {
             writeln!(self.out, "{}", self.theme.paint(Role::Heading, &line))?;
         }
 
@@ -77,13 +78,13 @@ impl<W: Write> Renderer<W> {
                 if index > 0 {
                     writeln!(self.out)?;
                 }
-                for line in wrap(paragraph, self.width) {
+                for line in wrap_text(paragraph, self.width) {
                     self.print_reading(&line)?;
                     writeln!(self.out)?;
                 }
             }
         } else if let Some(summary) = &story.summary {
-            for line in wrap(summary, self.width) {
+            for line in wrap_text(summary, self.width) {
                 self.print_reading(&line)?;
                 writeln!(self.out)?;
             }
@@ -106,7 +107,7 @@ impl<W: Write> Renderer<W> {
 
     /// Wrap metadata, keeping separators from dangling at line breaks.
     fn print_metadata(&mut self, text: &str) -> io::Result<()> {
-        for line in wrap(text, self.width) {
+        for line in wrap_text(text, self.width) {
             let line = line.trim();
             let line = line.strip_prefix("· ").unwrap_or(line);
             let line = line.strip_suffix(" ·").unwrap_or(line);
@@ -117,6 +118,15 @@ impl<W: Write> Renderer<W> {
 
     pub fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
+    }
+}
+
+/// Wrap prose unless the width is zero, which disables wrapping.
+fn wrap_text(text: &str, width: usize) -> Vec<Cow<'_, str>> {
+    if width == 0 {
+        text.split('\n').map(Cow::Borrowed).collect()
+    } else {
+        wrap(text, width)
     }
 }
 
@@ -208,6 +218,25 @@ mod tests {
         assert!(output.contains("First paragraph."));
         assert!(output.contains("\n\nSecond paragraph."));
         assert!(!output.contains("Short summary."));
+    }
+
+    #[test]
+    fn zero_width_disables_wrapping() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 15, 12, 0, 0).unwrap();
+        let title = "A headline that is much longer than sixty columns and should stay on one line";
+        let text =
+            "A sentence that is much longer than sixty columns and should also stay on one line.";
+        let story = sample_story(title, text);
+
+        let mut buffer = Vec::new();
+        {
+            let mut renderer = Renderer::new(&mut buffer, 0, true, Theme::plain(), None);
+            renderer.print_story(None, &story, now, false).unwrap();
+        }
+        let output = String::from_utf8(buffer).unwrap();
+
+        assert!(output.contains(&format!("{title}\n")));
+        assert!(output.contains(&format!("{text}\n")));
     }
 
     #[test]

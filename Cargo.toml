@@ -1,6 +1,6 @@
 [package]
 name = "news"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A Rust CLI to read news, feeds, and releases"
@@ -17,6 +17,7 @@ anyhow = "1"
 atom_syndication = "0.12"
 chrono = "0.4"
 clap = { version = "4.6", features = ["derive"] }
+console = "0.16"
 dom_smoothie = "0.19"
 flate2 = "1"
 output = { git = "https://github.com/batusaribay/tools" }

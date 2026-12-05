@@ -8,7 +8,7 @@ mod theme;
 use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, BufWriter, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
@@ -16,6 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use clap::{CommandFactory, Parser};
+use console::{Key, Term};
 
 use crate::config::Config;
 use crate::fetch::Filters;
@@ -65,6 +66,10 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["slow", "json"])]
     pager: bool,
 
+    /// Print all stories instead of reading them one at a time
+    #[arg(long, conflicts_with_all = ["pager", "slow", "json"])]
+    print: bool,
+
     /// Print output at 1200 characters per minute
     #[arg(long, conflicts_with_all = ["pager", "json"])]
     slow: bool,
@@ -80,6 +85,10 @@ struct Cli {
     /// Do not print article URLs
     #[arg(long)]
     no_links: bool,
+
+    /// Do not wrap prose to the terminal width
+    #[arg(long)]
+    no_wrap: bool,
 
     /// Print JSON instead of formatted text
     #[arg(long)]
@@ -210,6 +219,11 @@ fn resolve_target(name: &str, config: &Config) -> std::result::Result<Target, St
     ))
 }
 
+/// On a terminal, read stories one at a time. Every other output mode wins.
+fn interactive(cli: &Cli, stdin_tty: bool, stdout_tty: bool) -> bool {
+    stdin_tty && stdout_tty && !cli.json && !cli.speak && !cli.slow && !cli.pager && !cli.print
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
 
@@ -292,8 +306,9 @@ fn main() -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(2);
     }
+    let interactive = interactive(&cli, io::stdin().is_terminal(), io::stdout().is_terminal());
 
-    match run(cli, mode, config, target, filters) {
+    match run(cli, mode, config, target, filters, interactive) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -361,6 +376,7 @@ fn fetch_all(
     limit: usize,
     summary_only: bool,
     filters: &Filters,
+    enrich: bool,
 ) -> Result<Vec<Story>> {
     let mut lists: Vec<VecDeque<Story>> = Vec::new();
     let mut failures = Vec::new();
@@ -419,7 +435,7 @@ fn fetch_all(
         }
     }
 
-    if !stories.is_empty() {
+    if enrich && !stories.is_empty() {
         fetch::enrich(&mut stories, client, summary_only);
     }
     Ok(stories)
@@ -431,6 +447,7 @@ fn run(
     config: Config,
     target: Target,
     filters: Filters,
+    interactive: bool,
 ) -> Result<()> {
     let limit = cli.limit.or(config.limit).unwrap_or(config::DEFAULT_LIMIT);
     let timeout = cli
@@ -444,18 +461,33 @@ fn run(
         .as_deref()
         .map(str::trim)
         .filter(|topic| !topic.is_empty());
+    let enrich = !interactive;
     let stories = match &target {
-        Target::All => fetch_all(&client, limit, cli.summary, &filters)?,
-        Target::BuiltIn(source) => {
-            fetch::fetch(*source, topic, &client, limit, cli.summary, &filters, true)?
-        }
+        Target::All => fetch_all(&client, limit, cli.summary, &filters, enrich)?,
+        Target::BuiltIn(source) => fetch::fetch(
+            *source,
+            topic,
+            &client,
+            limit,
+            cli.summary,
+            &filters,
+            enrich,
+        )?,
         Target::Custom { name, url } => {
-            fetch::fetch_custom(name, url, &client, limit, cli.summary, &filters)?
+            fetch::fetch_custom(name, url, &client, limit, cli.summary, &filters, enrich)?
         }
     };
 
     let now = Utc::now();
-    let width = terminal_width();
+    let width = if !cli.no_wrap && config.wrap.unwrap_or(true) {
+        terminal_width()
+    } else {
+        0
+    };
+
+    if interactive {
+        return read_stories(stories, &client, &cli, topic, now, width);
+    }
 
     if cli.json {
         let stdout = io::stdout();
@@ -532,6 +564,98 @@ fn run(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Next,
+    Previous,
+    Quit,
+}
+
+fn choice_for(key: &Key) -> Option<Choice> {
+    match key {
+        Key::Char('n' | 'N') | Key::Enter | Key::Char(' ') => Some(Choice::Next),
+        Key::Char('p' | 'P') => Some(Choice::Previous),
+        Key::Char('q' | 'Q') | Key::Escape | Key::CtrlC => Some(Choice::Quit),
+        _ => None,
+    }
+}
+
+fn read_choice(term: &Term, index: usize, total: usize) -> io::Result<Choice> {
+    loop {
+        let mut hint = format!("Story {} of {}", index + 1, total);
+        if index + 1 < total {
+            hint.push_str(" · n next");
+        }
+        if index > 0 {
+            hint.push_str(" · p previous");
+        }
+        hint.push_str(" · q quit");
+        term.write_line(&hint)?;
+
+        let key = term.read_key()?;
+        term.clear_last_lines(1)?;
+        if let Some(choice) = choice_for(&key) {
+            return Ok(choice);
+        }
+    }
+}
+
+fn read_stories(
+    mut stories: Vec<Story>,
+    client: &reqwest::blocking::Client,
+    cli: &Cli,
+    topic: Option<&str>,
+    now: DateTime<Utc>,
+    width: usize,
+) -> Result<()> {
+    if stories.is_empty() {
+        return Ok(());
+    }
+    let total = stories.len();
+    let theme = Theme::from_env();
+    let term = Term::stdout();
+    let mut index = 0;
+
+    loop {
+        fetch::enrich(
+            std::slice::from_mut(&mut stories[index]),
+            client,
+            cli.summary,
+        );
+
+        let mut buffer = Vec::new();
+        {
+            let mut renderer = Renderer::new(&mut buffer, width, !cli.no_links, theme, None);
+            renderer.print_story(topic, &stories[index], now, cli.summary)?;
+            renderer.flush()?;
+        }
+
+        let text = String::from_utf8_lossy(&buffer);
+        match output::write(&text, output::Mode::Pager) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not page story {}", index + 1));
+            }
+        }
+
+        if total == 1 {
+            return Ok(());
+        }
+
+        match read_choice(&term, index, total)? {
+            Choice::Quit => return Ok(()),
+            Choice::Next => {
+                if index + 1 >= total {
+                    return Ok(());
+                }
+                index += 1;
+            }
+            Choice::Previous => index = index.saturating_sub(1),
+        }
+    }
+}
+
 fn speak_stories(
     stories: &[Story],
     topic: Option<&str>,
@@ -568,6 +692,53 @@ mod tests {
         assert!(Cli::try_parse_from(["news", "--pager", "--slow", "bbc"]).is_err());
         assert!(Cli::try_parse_from(["news", "--slow", "bbc"]).is_ok());
         assert!(Cli::try_parse_from(["news", "bbc"]).is_ok());
+    }
+
+    #[test]
+    fn print_mode_conflicts_with_other_output_modes() {
+        assert!(Cli::try_parse_from(["news", "--print", "bbc"]).is_ok());
+        assert!(Cli::try_parse_from(["news", "--print", "--speak", "bbc"]).is_ok());
+        for args in [
+            ["news", "--print", "--pager", "bbc"],
+            ["news", "--print", "--slow", "bbc"],
+            ["news", "--print", "--json", "bbc"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn reads_on_a_terminal_unless_another_mode_is_chosen() {
+        let cli = Cli::try_parse_from(["news", "hackernews"]).unwrap();
+        assert!(interactive(&cli, true, true));
+        assert!(!interactive(&cli, false, true));
+        assert!(!interactive(&cli, true, false));
+
+        for args in [
+            ["news", "--print", "hackernews"],
+            ["news", "--pager", "hackernews"],
+            ["news", "--slow", "hackernews"],
+            ["news", "--json", "hackernews"],
+            ["news", "--speak", "hackernews"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(!interactive(&cli, true, true), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn maps_reading_keys() {
+        assert_eq!(choice_for(&Key::Char('n')), Some(Choice::Next));
+        assert_eq!(choice_for(&Key::Char('N')), Some(Choice::Next));
+        assert_eq!(choice_for(&Key::Enter), Some(Choice::Next));
+        assert_eq!(choice_for(&Key::Char(' ')), Some(Choice::Next));
+        assert_eq!(choice_for(&Key::Char('p')), Some(Choice::Previous));
+        assert_eq!(choice_for(&Key::Char('P')), Some(Choice::Previous));
+        assert_eq!(choice_for(&Key::Char('q')), Some(Choice::Quit));
+        assert_eq!(choice_for(&Key::Char('Q')), Some(Choice::Quit));
+        assert_eq!(choice_for(&Key::Escape), Some(Choice::Quit));
+        assert_eq!(choice_for(&Key::CtrlC), Some(Choice::Quit));
+        assert_eq!(choice_for(&Key::Char('x')), None);
     }
 
     #[test]
@@ -635,6 +806,7 @@ mod tests {
         let config = Config {
             limit: None,
             timeout: None,
+            wrap: None,
             feeds: vec![FeedConfig {
                 name: "lwn".to_string(),
                 url: "https://lwn.net/headlines/rss".to_string(),

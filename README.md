@@ -21,11 +21,11 @@ News points and comments, GitHub language and star count, release tags, and the
 linked domain for aggregators. DHH's blog arrives as an Atom feed with the full
 post in each entry.
 
-By default it prints the full article text. Omarchy and DHH supply the full
-article in their feeds; BBC, Hacker News, and Lobsters pages are fetched and
-extracted when needed. If extraction fails, the short feed summary is used.
-`--summary` forces the short version, and `--json` prints the same data as
-structured output.
+By default it shows the full article text, one story at a time. Omarchy and
+DHH supply the full article in their feeds; BBC, Hacker News, and Lobsters
+pages are fetched and extracted when needed. If extraction fails, the short
+feed summary is used. `--summary` forces the short version, and `--json`
+prints the same data as structured output.
 
 Hacker News is read through the Algolia API, with the `best` list from the
 Firebase API, so points and comments come from Hacker News itself. `all` fetches
@@ -37,11 +37,16 @@ while `dhh`, `omarchy`, and `omarchy-releases` have none. `--search` and
 `--since` filter the fetched stories before article text is downloaded.
 
 Output is plain text with a headline, source line, URL, and article text,
-wrapped to the terminal width. Output goes to stdout by default. `--pager` uses
-`$PAGER`, or less when it is unset, and `--slow` prints at 1200 characters per
-minute. The two flags are mutually exclusive. `--speak` reads the stories aloud
-through a local Piper voice (`en_GB-jenny_dioco-medium` by default) and cannot
-be combined with `--pager`, `--slow`, or `--json`.
+wrapped to the terminal width. On a terminal, stories open one at a time in the
+pager and wait for `n`, `p`, or `q` between them; each article is fetched only
+when it is shown. When output is piped or redirected, every selected story is
+printed to stdout instead. `--print` forces that plain output on a terminal,
+`--pager` sends everything through `$PAGER`, or less when it is unset, and
+`--slow` prints at 1200 characters per minute. `--pager` and `--slow` are
+mutually exclusive, and `--no-wrap` keeps prose as authored instead of wrapping
+it to the terminal width. `--speak` reads the stories aloud through a local Piper
+voice (`en_GB-jenny_dioco-medium` by default) and cannot be combined with
+`--pager`, `--slow`, or `--json`.
 
 ## Usage
 
@@ -59,10 +64,12 @@ Options:
       --search <TEXT>   Only stories whose title or summary contains TEXT
       --since <WHEN>    Only stories published since YYYY-MM-DD, 7d, or 48h
       --pager           Page output through $PAGER, or less
+      --print           Print all stories instead of reading them one at a time
       --slow            Print output at 1200 characters per minute
       --speak           Read the stories aloud with Piper
       --sources         List sources and exit
       --no-links        Do not print article URLs
+      --no-wrap         Do not wrap prose to the terminal width
       --json            Print JSON instead of formatted text
       --timeout <SECS>  HTTP timeout in seconds (default: 15)
   -h, --help            Print help
@@ -79,6 +86,7 @@ news all -n 5 --summary
 news --search rust hackernews
 news --since 2d bbc
 news --summary bbc
+news --print hackernews
 news --slow bbc
 news --speak bbc
 news --json bbc -n 5
@@ -93,6 +101,9 @@ news sources
 ```toml
 limit = 8
 timeout = 15
+
+# Set to false to keep prose on one line.
+# wrap = false
 
 [[feeds]]
 name = "lwn"
