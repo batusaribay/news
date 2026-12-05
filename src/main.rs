@@ -630,7 +630,10 @@ fn read_stories(
             renderer.flush()?;
         }
 
-        let text = String::from_utf8_lossy(&buffer);
+        let mut text = String::from_utf8_lossy(&buffer).into_owned();
+        if index + 1 < total {
+            text.push('\n');
+        }
         match output::write(&text, output::Mode::Pager) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::BrokenPipe => {}

@@ -73,15 +73,6 @@ impl<W: Write> Renderer<W> {
             story.full.as_deref()
         };
 
-        let has_body = full.is_some_and(|paragraphs| !paragraphs.is_empty())
-            || story
-                .summary
-                .as_deref()
-                .is_some_and(|summary| !summary.trim().is_empty());
-        if has_body {
-            writeln!(self.out)?;
-        }
-
         if let Some(paragraphs) = full.filter(|paragraphs| !paragraphs.is_empty()) {
             for (index, paragraph) in paragraphs.iter().enumerate() {
                 if index > 0 {
@@ -195,7 +186,8 @@ mod tests {
         assert!(output.starts_with("First headline\n"));
         assert!(output.contains("Hacker News · 2h ago · 42 points · example.com"));
         assert!(output.contains("https://example.com/story"));
-        assert!(output.contains("https://example.com/story\n\nFirst article text."));
+        assert!(output.contains("https://example.com/story\nFirst article text."));
+        assert!(output.contains("First article text.\n\nSecond headline\n"));
         assert!(output.contains("First article text."));
         assert!(output.contains("\nSecond headline\n"));
         assert!(!output.contains("──"));
