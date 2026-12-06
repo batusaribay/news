@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use textwrap::wrap;
 
 use crate::story::{Story, relative_time};
-use crate::theme::{Role, Theme};
+use theme::{Role, Theme};
 
 /// A plain-text digest. No banners, rules, numbering, or footers.
 pub struct Renderer<W: Write> {

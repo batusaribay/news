@@ -40,13 +40,13 @@ Output is plain text with a headline, source line, URL, and article text,
 wrapped to the terminal width. On a terminal, stories open one at a time in the
 pager and wait for `n`, `p`, or `q` between them; each article is fetched only
 when it is shown. When output is piped or redirected, every selected story is
-printed to stdout instead. `--print` forces that plain output on a terminal,
-`--pager` sends everything through `$PAGER`, or less when it is unset, and
-`--slow` prints at 1200 characters per minute. `--pager` and `--slow` are
-mutually exclusive, and `--no-wrap` keeps prose as authored instead of wrapping
-it to the terminal width. `--speak` reads the stories aloud through a local Piper
-voice (`en_GB-jenny_dioco-medium` by default) and cannot be combined with
-`--pager`, `--slow`, or `--json`.
+printed to stdout instead. `--print` prints every story at once on a terminal,
+paged by default, and `--no-pager` prints straight to stdout. `NO_PAGER`
+disables paging for a session. `--slow` prints at 1200 characters per minute,
+and `--no-wrap` keeps prose as authored instead of wrapping it to the terminal
+width. `--speak` reads the stories aloud through a local Piper voice
+(`en_GB-jenny_dioco-medium` by default) and cannot be combined with `--slow` or
+`--json`.
 
 ## Usage
 
@@ -63,7 +63,7 @@ Options:
       --summary         Show a short summary instead of the full article
       --search <TEXT>   Only stories whose title or summary contains TEXT
       --since <WHEN>    Only stories published since YYYY-MM-DD, 7d, or 48h
-      --pager           Page output through $PAGER, or less
+      --no-pager        Print all stories to stdout instead of opening the pager
       --print           Print all stories instead of reading them one at a time
       --slow            Print output at 1200 characters per minute
       --speak           Read the stories aloud with Piper

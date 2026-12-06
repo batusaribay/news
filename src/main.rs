@@ -3,7 +3,6 @@ mod fetch;
 mod render;
 mod source;
 mod story;
-mod theme;
 
 use std::collections::VecDeque;
 use std::env;
@@ -23,7 +22,7 @@ use crate::fetch::Filters;
 use crate::render::{Renderer, terminal_width};
 use crate::source::Source;
 use crate::story::Story;
-use crate::theme::Theme;
+use theme::Theme;
 
 const DEFAULT_CPM: u32 = 1200;
 const SPEECH_WIDTH: usize = 1_000_000;
@@ -62,20 +61,20 @@ struct Cli {
     #[arg(long, value_name = "WHEN")]
     since: Option<String>,
 
-    /// Page output through $PAGER, or less
-    #[arg(long, conflicts_with_all = ["slow", "json"])]
-    pager: bool,
+    /// Print all stories to stdout instead of opening the pager
+    #[arg(long)]
+    no_pager: bool,
 
     /// Print all stories instead of reading them one at a time
-    #[arg(long, conflicts_with_all = ["pager", "slow", "json"])]
+    #[arg(long, conflicts_with_all = ["slow", "json"])]
     print: bool,
 
     /// Print output at 1200 characters per minute
-    #[arg(long, conflicts_with_all = ["pager", "json"])]
+    #[arg(long, conflicts_with_all = ["json"])]
     slow: bool,
 
     /// Read the stories aloud with Piper
-    #[arg(long, conflicts_with_all = ["json", "pager", "slow"])]
+    #[arg(long, conflicts_with_all = ["json", "slow"])]
     speak: bool,
 
     /// List sources and exit
@@ -147,14 +146,16 @@ fn parse_since(value: &str) -> std::result::Result<DateTime<Utc>, String> {
         if days < 0 {
             return Err(invalid());
         }
-        return Ok(Utc::now() - ChronoDuration::days(days));
+        let delta = ChronoDuration::try_days(days).ok_or_else(invalid)?;
+        return Utc::now().checked_sub_signed(delta).ok_or_else(invalid);
     }
     if let Some(number) = value.strip_suffix('h') {
         let hours: i64 = number.parse().map_err(|_| invalid())?;
         if hours < 0 {
             return Err(invalid());
         }
-        return Ok(Utc::now() - ChronoDuration::hours(hours));
+        let delta = ChronoDuration::try_hours(hours).ok_or_else(invalid)?;
+        return Utc::now().checked_sub_signed(delta).ok_or_else(invalid);
     }
 
     let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| invalid())?;
@@ -221,7 +222,7 @@ fn resolve_target(name: &str, config: &Config) -> std::result::Result<Target, St
 
 /// On a terminal, read stories one at a time. Every other output mode wins.
 fn interactive(cli: &Cli, stdin_tty: bool, stdout_tty: bool) -> bool {
-    stdin_tty && stdout_tty && !cli.json && !cli.speak && !cli.slow && !cli.pager && !cli.print
+    stdin_tty && stdout_tty && !cli.json && !cli.speak && !cli.slow && !cli.no_pager && !cli.print
 }
 
 fn main() -> ExitCode {
@@ -295,18 +296,8 @@ fn main() -> ExitCode {
         since,
     };
 
-    let mode = match output::Mode::resolve(cli.pager, cli.slow) {
-        Ok(mode) => mode,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(2);
-        }
-    };
-    if let Err(error) = output::require_terminal(mode) {
-        eprintln!("error: {error}");
-        return ExitCode::from(2);
-    }
     let interactive = interactive(&cli, io::stdin().is_terminal(), io::stdout().is_terminal());
+    let mode = output::Mode::resolve(cli.no_pager, cli.slow);
 
     match run(cli, mode, config, target, filters, interactive) {
         Ok(()) => ExitCode::SUCCESS,
@@ -486,7 +477,7 @@ fn run(
     };
 
     if interactive {
-        return read_stories(stories, &client, &cli, topic, now, width);
+        return read_stories(stories, &client, &cli, topic, now, width, mode);
     }
 
     if cli.json {
@@ -524,7 +515,7 @@ fn run(
     }
 
     let theme = if mode.decorated() {
-        Theme::from_env()
+        Theme::auto()
     } else {
         Theme::plain()
     };
@@ -607,12 +598,13 @@ fn read_stories(
     topic: Option<&str>,
     now: DateTime<Utc>,
     width: usize,
+    mode: output::Mode,
 ) -> Result<()> {
     if stories.is_empty() {
         return Ok(());
     }
     let total = stories.len();
-    let theme = Theme::from_env();
+    let theme = Theme::auto();
     let term = Term::stdout();
     let mut index = 0;
 
@@ -634,7 +626,7 @@ fn read_stories(
         if index + 1 < total {
             text.push('\n');
         }
-        match output::write(&text, output::Mode::Pager) {
+        match output::write(&text, mode) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
             Err(error) => {
@@ -691,18 +683,17 @@ mod tests {
     }
 
     #[test]
-    fn output_modes_conflict() {
-        assert!(Cli::try_parse_from(["news", "--pager", "--slow", "bbc"]).is_err());
-        assert!(Cli::try_parse_from(["news", "--slow", "bbc"]).is_ok());
+    fn no_pager_and_slow_are_compatible() {
+        assert!(Cli::try_parse_from(["news", "--no-pager", "--slow", "bbc"]).is_ok());
         assert!(Cli::try_parse_from(["news", "bbc"]).is_ok());
     }
 
     #[test]
     fn print_mode_conflicts_with_other_output_modes() {
         assert!(Cli::try_parse_from(["news", "--print", "bbc"]).is_ok());
+        assert!(Cli::try_parse_from(["news", "--print", "--no-pager", "bbc"]).is_ok());
         assert!(Cli::try_parse_from(["news", "--print", "--speak", "bbc"]).is_ok());
         for args in [
-            ["news", "--print", "--pager", "bbc"],
             ["news", "--print", "--slow", "bbc"],
             ["news", "--print", "--json", "bbc"],
         ] {
@@ -719,7 +710,7 @@ mod tests {
 
         for args in [
             ["news", "--print", "hackernews"],
-            ["news", "--pager", "hackernews"],
+            ["news", "--no-pager", "hackernews"],
             ["news", "--slow", "hackernews"],
             ["news", "--json", "hackernews"],
             ["news", "--speak", "hackernews"],
@@ -840,6 +831,13 @@ mod tests {
         assert!(parse_since("7d").unwrap() < Utc::now());
         assert!(parse_since("48h").unwrap() < Utc::now());
         for value in ["nope", "2026-13-01", "-1d", "1w"] {
+            assert!(parse_since(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn rejects_windows_that_overflow_the_calendar() {
+        for value in ["100000000d", "200000000000d", "100000000000h"] {
             assert!(parse_since(value).is_err(), "{value}");
         }
     }

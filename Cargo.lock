@@ -1226,7 +1226,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "news"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "atom_syndication",
@@ -1244,6 +1244,7 @@ dependencies = [
  "speak",
  "terminal_size",
  "textwrap",
+ "theme",
  "toml",
 ]
 
@@ -1312,8 +1313,8 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "output"
-version = "0.1.1"
-source = "git+https://github.com/batusaribay/tools#66273be14acf5405e5e677881400eee2dfbb5581"
+version = "0.2.0"
+source = "git+https://github.com/batusaribay/tools#07fdf7b9f9c4544267d30c5a383f2889a9e08058"
 
 [[package]]
 name = "parking_lot"
@@ -1932,8 +1933,8 @@ dependencies = [
 
 [[package]]
 name = "speak"
-version = "0.1.0"
-source = "git+https://github.com/batusaribay/tools#66273be14acf5405e5e677881400eee2dfbb5581"
+version = "0.1.1"
+source = "git+https://github.com/batusaribay/tools#07fdf7b9f9c4544267d30c5a383f2889a9e08058"
 dependencies = [
  "ctrlc",
  "nix",
@@ -2055,6 +2056,11 @@ dependencies = [
  "smawk",
  "unicode-width",
 ]
+
+[[package]]
+name = "theme"
+version = "0.1.0"
+source = "git+https://github.com/batusaribay/tools#07fdf7b9f9c4544267d30c5a383f2889a9e08058"
 
 [[package]]
 name = "thiserror"

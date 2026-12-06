@@ -65,7 +65,10 @@ impl Config {
                     config_path().display()
                 );
             }
-            if name.eq_ignore_ascii_case("all") || Source::parse(name).is_some() {
+            if name.eq_ignore_ascii_case("all")
+                || name.eq_ignore_ascii_case("sources")
+                || Source::parse(name).is_some()
+            {
                 anyhow::bail!(
                     "feed name '{name}' in {} is reserved",
                     config_path().display()
