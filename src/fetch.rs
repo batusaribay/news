@@ -391,9 +391,12 @@ fn atom_story(label: &str, entry: &atom_syndication::Entry) -> Option<Story> {
         source: label.to_string(),
         title,
         url,
-        published: entry
-            .published()
-            .map(|date| date.with_timezone(&chrono::Utc)),
+        published: Some(
+            entry
+                .published()
+                .unwrap_or_else(|| entry.updated())
+                .with_timezone(&chrono::Utc),
+        ),
         summary,
         full,
         details: Vec::new(),
@@ -1148,6 +1151,31 @@ mod tests {
         );
         assert_eq!(stories[0].summary.as_deref(), Some("One. Two with a link."));
         assert_eq!(stories[0].domain, None);
+    }
+
+    #[test]
+    fn atom_entries_fall_back_to_the_updated_time() {
+        const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<updated>2026-10-24T12:53:44Z</updated>
+<entry>
+  <id>tag:example.com,2005:Post/1</id>
+  <updated>2026-10-25T08:00:00Z</updated>
+  <link rel="alternate" href="https://example.com/post"/>
+  <title>No published date</title>
+  <summary>Text.</summary>
+</entry>
+</feed>"#;
+
+        let stories = parse_atom("Example", FEED, 8).unwrap();
+        assert_eq!(
+            stories[0].published,
+            Some(
+                DateTime::parse_from_rfc3339("2026-10-25T08:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
     }
 
     #[test]

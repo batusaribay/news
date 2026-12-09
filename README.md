@@ -54,9 +54,8 @@ width. `--speak` reads the stories aloud through a local Piper voice
 news [OPTIONS] [SOURCE] [TOPIC]
 
 Arguments:
-  [SOURCE]  News source [bbc, dhh, github, hackernews, lobsters, omarchy,
-            omarchy-releases, all, or a configured feed]
-  [TOPIC]   Topic or time range for the source
+  [SOURCE]  News source, all, or a configured feed (see --sources)
+  [TOPIC]   Topic or time range for the source (e.g. sport, ask, monthly)
 
 Options:
   -n, --limit <N>       Number of stories (default: 8)

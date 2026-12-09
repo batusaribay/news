@@ -338,17 +338,29 @@ fn print_sources(json: bool, config: &Config) -> ExitCode {
             serde_json::to_writer_pretty(&mut out, &entries).map_err(io::Error::other)?;
             writeln!(out)?;
         } else {
+            let width = source_name_width(config);
             for source in Source::ALL {
-                writeln!(out, "{:<11} {}", source.name(), source.description())?;
+                writeln!(out, "{:<width$} {}", source.name(), source.description())?;
             }
             for feed in &config.feeds {
-                writeln!(out, "{:<11} Custom feed from {}", feed.name, feed.url)?;
+                writeln!(out, "{:<width$} Custom feed from {}", feed.name, feed.url)?;
             }
         }
         out.flush()
     })();
 
     finish_output(result)
+}
+
+/// Pad names to the longest one, so a long feed does not push its description
+/// out of the column the built-in sources use.
+fn source_name_width(config: &Config) -> usize {
+    Source::ALL
+        .iter()
+        .map(|source| source.name().len())
+        .chain(config.feeds.iter().map(|feed| feed.name.len()))
+        .max()
+        .unwrap_or(0)
 }
 
 fn finish_output(result: io::Result<()>) -> ExitCode {
@@ -820,6 +832,23 @@ mod tests {
             other => panic!("unexpected target: {other:?}"),
         }
         assert!(resolve_target("nope", &config).is_err());
+    }
+
+    #[test]
+    fn source_listing_pads_to_the_longest_name() {
+        assert_eq!(
+            source_name_width(&Config::default()),
+            "omarchy-releases".len()
+        );
+
+        let config = Config {
+            feeds: vec![FeedConfig {
+                name: "a-much-longer-feed".to_string(),
+                url: "https://example.com/rss".to_string(),
+            }],
+            ..Config::default()
+        };
+        assert_eq!(source_name_width(&config), "a-much-longer-feed".len());
     }
 
     #[test]

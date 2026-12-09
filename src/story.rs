@@ -30,21 +30,37 @@ pub fn clean_text(input: &str) -> String {
 
 fn strip_tags(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
-    let mut inside_tag = false;
+    let mut rest = input;
 
-    for ch in input.chars() {
-        match ch {
-            '<' => {
-                inside_tag = true;
+    while let Some(start) = rest.find('<') {
+        output.push_str(&rest[..start]);
+        match tag_end(&rest[start..]) {
+            Some(end) => {
                 output.push(' ');
+                rest = &rest[start + end..];
             }
-            '>' if inside_tag => inside_tag = false,
-            _ if !inside_tag => output.push(ch),
-            _ => {}
+            None => {
+                output.push('<');
+                rest = &rest[start + 1..];
+            }
         }
     }
-
+    output.push_str(rest);
     output
+}
+
+/// A tag needs a name after `<` and a closing `>`. Prose such as `5 < 10` is
+/// not a tag, so it keeps the comparison instead of losing the rest of the text.
+fn tag_end(input: &str) -> Option<usize> {
+    let mut characters = input.chars();
+    if characters.next() != Some('<') {
+        return None;
+    }
+    let name = characters.next()?;
+    if !(name.is_ascii_alphabetic() || matches!(name, '/' | '!' | '?')) {
+        return None;
+    }
+    input.find('>').map(|end| end + 1)
 }
 
 fn decode_entities(input: &str) -> String {
@@ -81,6 +97,42 @@ fn decode_entity(entity: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         "nbsp" => Some(' '),
+        "mdash" => Some('—'),
+        "ndash" => Some('–'),
+        "hellip" => Some('…'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        "laquo" => Some('«'),
+        "raquo" => Some('»'),
+        "bull" => Some('•'),
+        "middot" => Some('·'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "deg" => Some('°'),
+        "times" => Some('×'),
+        "divide" => Some('÷'),
+        "plusmn" => Some('±'),
+        "minus" => Some('−'),
+        "euro" => Some('€'),
+        "pound" => Some('£'),
+        "yen" => Some('¥'),
+        "cent" => Some('¢'),
+        "sect" => Some('§'),
+        "para" => Some('¶'),
+        "dagger" => Some('†'),
+        "permil" => Some('‰'),
+        "prime" => Some('′'),
+        "Prime" => Some('″'),
+        "larr" => Some('←'),
+        "rarr" => Some('→'),
+        "harr" => Some('↔'),
+        "le" => Some('≤'),
+        "ge" => Some('≥'),
+        "ne" => Some('≠'),
+        "infin" => Some('∞'),
         _ => None,
     };
     if named.is_some() {
@@ -226,6 +278,21 @@ mod tests {
         );
         assert_eq!(clean_text("caf&#233; &#x2014; open"), "café — open");
         assert_eq!(clean_text("safe\u{1b}[31mred"), "safe [31mred");
+    }
+
+    #[test]
+    fn decodes_typographic_entities_from_feeds() {
+        assert_eq!(
+            clean_text("one&mdash;two &hellip; &lsquo;three&rsquo;"),
+            "one—two … ‘three’"
+        );
+        assert_eq!(clean_text("5&nbsp;&times;&nbsp;3 &euro;5"), "5 × 3 €5");
+    }
+
+    #[test]
+    fn keeps_prose_that_only_looks_like_a_tag() {
+        assert_eq!(clean_text("5 < 10 and 3 > 2"), "5 < 10 and 3 > 2");
+        assert_eq!(clean_text("a <b c"), "a <b c");
     }
 
     #[test]
